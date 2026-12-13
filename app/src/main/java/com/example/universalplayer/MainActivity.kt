@@ -45,7 +45,6 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -777,7 +776,7 @@ private fun ScreenHeader(
                 onClick = onOpenWebViewer
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Language,
+                    imageVector = Icons.Rounded.Search,
                     contentDescription = "Open WebViewer",
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -1108,7 +1107,7 @@ private fun SettingsTabContent(
                     OutlinedButton(
                         onClick = { onOpenWebViewer(websites.firstOrNull() ?: "https://www.nasa.gov") }
                     ) {
-                        Icon(imageVector = Icons.Rounded.Language, contentDescription = null)
+                        Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("WebViewer")
                     }
@@ -1145,7 +1144,7 @@ private fun SettingsTabContent(
                         )
                         IconButton(onClick = { onOpenWebViewer(site) }) {
                             Icon(
-                                imageVector = Icons.Rounded.Language,
+                                imageVector = Icons.Rounded.Search,
                                 contentDescription = "Login / View Site in WebViewer",
                                 tint = MaterialTheme.colorScheme.primary
                             )
