@@ -2,6 +2,7 @@ package com.example.universalplayer
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
 import android.net.Uri
@@ -20,6 +21,7 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -33,6 +35,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -48,10 +51,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
@@ -85,7 +88,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -147,11 +152,18 @@ enum class MediaKind {
     STREAM
 }
 
+enum class PlayerMode {
+    MINI,
+    NORMAL,
+    FULLSCREEN
+}
+
 data class SniffedMedia(
     val title: String,
     val url: String,
     val type: MediaKind = MediaKind.VIDEO,
-    val sourceTag: String = "Direct URL"
+    val sourceTag: String = "Direct URL",
+    val sourcePageUrl: String = ""
 )
 
 data class StoredSourceProfile(
@@ -210,7 +222,9 @@ fun UniversalPlayerApp() {
     val storedSources = remember { mutableStateListOf<StoredSourceProfile>() }
 
     var activeMedia by remember { mutableStateOf<SniffedMedia?>(null) }
-    var isPlayerExpanded by remember { mutableStateOf(false) }
+    var activeSite by remember { mutableStateOf("") }
+    var playerMode by remember { mutableStateOf(PlayerMode.NORMAL) }
+    var openWebInSettingsTrigger by remember { mutableIntStateOf(0) }
 
     val exoPlayer = remember {
         ExoPlayer.Builder(context).build().apply {
@@ -221,7 +235,7 @@ fun UniversalPlayerApp() {
     LaunchedEffect(Unit) {
         val rawSaved = prefs.getStringSet("stored_sources_v1", emptySet()).orEmpty()
         rawSaved.forEach { encoded ->
-            val parts = encoded.split(" ")
+            val parts = encoded.split("\u001F")
             if (parts.isNotEmpty() && parts[0].isNotBlank()) {
                 val u = parts[0]
                 val c = parts.getOrElse(1) { "" }
@@ -235,7 +249,7 @@ fun UniversalPlayerApp() {
 
     fun persistSources() {
         val serialized = storedSources.map { profile ->
-            listOf(profile.url, profile.cookies, profile.userAgent).joinToString(" ")
+            listOf(profile.url, profile.cookies, profile.userAgent).joinToString("\u001F")
         }.toSet()
         prefs.edit()
             .putStringSet("stored_sources_v1", serialized)
@@ -318,8 +332,9 @@ fun UniversalPlayerApp() {
             val host = shortHostLabel(normalized)
             var addedCount = 0
             found.forEach { item: SniffedMedia ->
-                if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == item.url }) {
-                    val entryPair: Pair<String, SniffedMedia> = host to item
+                val enriched = if (item.sourcePageUrl.isBlank()) item.copy(sourcePageUrl = normalized) else item
+                if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == enriched.url }) {
+                    val entryPair: Pair<String, SniffedMedia> = host to enriched
                     discoveredItems.add(0, entryPair)
                     addedCount++
                 }
@@ -353,8 +368,12 @@ fun UniversalPlayerApp() {
         }
     }
 
-    BackHandler(enabled = isPlayerExpanded) {
-        isPlayerExpanded = false
+    BackHandler(enabled = activeMedia != null && playerMode != PlayerMode.MINI) {
+        playerMode = when (playerMode) {
+            PlayerMode.FULLSCREEN -> PlayerMode.NORMAL
+            PlayerMode.NORMAL -> PlayerMode.MINI
+            PlayerMode.MINI -> PlayerMode.MINI
+        }
     }
 
     Box(
@@ -474,9 +493,10 @@ fun UniversalPlayerApp() {
                         onToggleSiteFocus = { site ->
                             focusedSite = if (focusedSite == site) null else site
                         },
-                        onPlayMedia = { media ->
+                        onPlayMedia = { site, media ->
+                            activeSite = site
                             activeMedia = media
-                            isPlayerExpanded = false
+                            playerMode = PlayerMode.NORMAL
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
@@ -489,9 +509,10 @@ fun UniversalPlayerApp() {
                     1 -> DownloadsTabContent(
                         discoveredItems = discoveredItems,
                         offlineDownloads = offlineDownloads,
-                        onPlayMedia = { media ->
+                        onPlayMedia = { site, media ->
+                            activeSite = site
                             activeMedia = media
-                            isPlayerExpanded = false
+                            playerMode = PlayerMode.NORMAL
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
@@ -503,6 +524,7 @@ fun UniversalPlayerApp() {
                         activeWebUrl = activeWebUrl,
                         storedSources = storedSources,
                         autoSaveCookies = autoSaveCookies,
+                        openWebTrigger = openWebInSettingsTrigger,
                         onToggleAutoSaveCookies = { enabled ->
                             autoSaveCookies = enabled
                             persistSources()
@@ -526,13 +548,15 @@ fun UniversalPlayerApp() {
                             persistSources()
                         },
                         onMediaIntercepted = { mediaUrl ->
-                            val host = shortHostLabel(activeWebUrl ?: mediaUrl)
+                            val pageUrl = activeWebUrl ?: mediaUrl
+                            val host = shortHostLabel(pageUrl)
                             if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == mediaUrl }) {
                                 val detected = SniffedMedia(
                                     title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
                                     url = mediaUrl,
                                     type = classifyMediaKind(mediaUrl),
-                                    sourceTag = "WebView Sniff"
+                                    sourceTag = "WebView Sniff",
+                                    sourcePageUrl = pageUrl
                                 )
                                 discoveredItems.add(0, host to detected)
                                 statusText = "Captured stream from $host"
@@ -544,27 +568,56 @@ fun UniversalPlayerApp() {
         }
 
         val currentMedia = activeMedia
-        if (currentMedia != null && !isPlayerExpanded) {
-            MovableMiniVideoWindow(
-                exoPlayer = exoPlayer,
-                onExpand = { isPlayerExpanded = true },
-                onClose = {
-                    exoPlayer.stop()
-                    activeMedia = null
+        if (currentMedia != null) {
+            when (playerMode) {
+                PlayerMode.MINI -> {
+                    MovableMiniVideoWindow(
+                        exoPlayer = exoPlayer,
+                        onExpand = { playerMode = PlayerMode.NORMAL },
+                        onDismiss = {
+                            exoPlayer.stop()
+                            activeMedia = null
+                        }
+                    )
                 }
-            )
-        }
 
-        if (currentMedia != null && isPlayerExpanded) {
-            ExpandedBorderlessPlayer(
-                exoPlayer = exoPlayer,
-                onCollapse = { isPlayerExpanded = false },
-                onClose = {
-                    exoPlayer.stop()
-                    activeMedia = null
-                    isPlayerExpanded = false
+                PlayerMode.NORMAL -> {
+                    val recommendations = remember(discoveredItems.size, currentMedia.url) {
+                        discoveredItems.filter { it.second.url != currentMedia.url }
+                    }
+                    YouTubeNormalWatchScreen(
+                        exoPlayer = exoPlayer,
+                        media = currentMedia,
+                        site = activeSite,
+                        isDownloaded = offlineDownloads.containsKey(currentMedia.url),
+                        recommendations = recommendations,
+                        onMinimize = { playerMode = PlayerMode.MINI },
+                        onEnterFullscreen = { playerMode = PlayerMode.FULLSCREEN },
+                        onDownload = {
+                            downloadMediaOffline(activeSite.ifBlank { shortHostLabel(currentMedia.url) }, currentMedia)
+                        },
+                        onGoToSource = {
+                            val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
+                            urlInput = targetSource
+                            activeWebUrl = targetSource
+                            playerMode = PlayerMode.MINI
+                            selectedTab = 2
+                            openWebInSettingsTrigger++
+                        },
+                        onSelectRecommendation = { recSite, recMedia ->
+                            activeSite = recSite
+                            activeMedia = recMedia
+                        }
+                    )
                 }
-            )
+
+                PlayerMode.FULLSCREEN -> {
+                    FullscreenNormalPlayer(
+                        exoPlayer = exoPlayer,
+                        onExitFullscreen = { playerMode = PlayerMode.NORMAL }
+                    )
+                }
+            }
         }
     }
 }
@@ -580,26 +633,24 @@ private fun SignatureFloatingIslandBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                start = 28.dp,
-                end = 28.dp,
-                bottom = navBottomPadding + 16.dp,
-                top = 8.dp
+                bottom = navBottomPadding + 12.dp,
+                top = 4.dp
             ),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
-                .fillMaxWidth()
-                .height(86.dp)
-                .border(1.dp, IslandBorder, RoundedCornerShape(43.dp)),
-            shape = RoundedCornerShape(43.dp),
+                .width(216.dp)
+                .height(64.dp)
+                .border(1.dp, IslandBorder, RoundedCornerShape(32.dp)),
+            shape = RoundedCornerShape(32.dp),
             color = IslandShell,
-            shadowElevation = 14.dp
+            shadowElevation = 12.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 20.dp),
+                    .padding(horizontal = 12.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -617,7 +668,7 @@ private fun SignatureFloatingIslandBar(
 
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(44.dp)
                             .clip(CircleShape)
                             .background(if (active) AmberGold else Color.Transparent)
                             .clickable { onSelectTab(index) },
@@ -627,12 +678,337 @@ private fun SignatureFloatingIslandBar(
                             imageVector = icon,
                             contentDescription = desc,
                             tint = if (active) Color(0xFF140E04) else WarmIvory,
-                            modifier = Modifier.size(26.dp)
+                            modifier = Modifier.size(22.dp)
                         )
                     }
                 }
             }
         }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun MovableMiniVideoWindow(
+    exoPlayer: ExoPlayer,
+    onExpand: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+
+    val miniWidthDp = 216.dp
+    val miniHeightDp = 122.dp
+
+    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+    val miniWidthPx = with(density) { miniWidthDp.toPx() }
+    val miniHeightPx = with(density) { miniHeightDp.toPx() }
+    val marginPx = with(density) { 14.dp.toPx() }
+    val bottomSafePx = with(density) { 104.dp.toPx() }
+
+    var offsetX by remember {
+        mutableFloatStateOf((screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx))
+    }
+    var offsetY by remember {
+        mutableFloatStateOf((screenHeightPx - miniHeightPx - bottomSafePx).coerceAtLeast(marginPx))
+    }
+
+    Box(
+        modifier = Modifier
+            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
+            .size(width = miniWidthDp, height = miniHeightDp)
+            .clip(RoundedCornerShape(18.dp))
+            .background(Color.Black)
+            .pointerInput(Unit) {
+                detectDragGestures(
+                    onDragEnd = {
+                        if (offsetY > screenHeightPx - miniHeightPx - marginPx * 0.5f) {
+                            onDismiss()
+                        }
+                    }
+                ) { change, dragAmount ->
+                    change.consume()
+                    val maxX = (screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx)
+                    val maxY = (screenHeightPx - miniHeightPx).coerceAtLeast(marginPx)
+                    offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxX)
+                    offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxY)
+                }
+            }
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = false
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                }
+            },
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable { onExpand() }
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun YouTubeNormalWatchScreen(
+    exoPlayer: ExoPlayer,
+    media: SniffedMedia,
+    site: String,
+    isDownloaded: Boolean,
+    recommendations: List<Pair<String, SniffedMedia>>,
+    onMinimize: () -> Unit,
+    onEnterFullscreen: () -> Unit,
+    onDownload: () -> Unit,
+    onGoToSource: () -> Unit,
+    onSelectRecommendation: (String, SniffedMedia) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(ObsidianCanvas)
+    ) {
+        // Edge-to-edge video player extending all the way into the status bar
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(16f / 9f)
+                .background(Color.Black)
+        ) {
+            AndroidView(
+                factory = { ctx ->
+                    PlayerView(ctx).apply {
+                        player = exoPlayer
+                        useController = true
+                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        layoutParams = ViewGroup.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                    }
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            // Minimize chevron top-left (below status bar)
+            IconButton(
+                onClick = onMinimize,
+                modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(
+                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 4.dp,
+                        start = 8.dp
+                    )
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.45f))
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Minimize",
+                    tint = WarmIvory
+                )
+            }
+
+            // Fullscreen toggle bottom-right
+            IconButton(
+                onClick = onEnterFullscreen,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(end = 10.dp, bottom = 10.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(Color.Black.copy(alpha = 0.52f))
+            ) {
+                FullscreenCornerIcon(
+                    tint = WarmIvory,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        // Only two YouTube-style pill buttons: Download + Go to Source
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Button(
+                onClick = onDownload,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(22.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = if (isDownloaded) AmberGold else EspressoChip,
+                    contentColor = if (isDownloaded) Color(0xFF140E04) else WarmIvory
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isDownloaded) "Downloaded" else "Download",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+
+            Button(
+                onClick = onGoToSource,
+                modifier = Modifier.weight(1f),
+                shape = RoundedCornerShape(22.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EspressoChip,
+                    contentColor = AmberGold
+                ),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.ArrowForward,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = "Go to Source",
+                    style = MaterialTheme.typography.labelLarge
+                )
+            }
+        }
+
+        // YouTube-style recommendations list below
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentPadding = PaddingValues(
+                start = 16.dp,
+                end = 16.dp,
+                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
+            items(recommendations, key = { item -> "rec_${item.second.url}" }) { pair ->
+                val recSite = pair.first
+                val recMedia = pair.second
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { onSelectRecommendation(recSite, recMedia) }
+                ) {
+                    MediaThumbnailBox(
+                        mediaUrl = recMedia.url,
+                        typeLabel = recMedia.type.name,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .aspectRatio(16f / 9f)
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+                    Text(
+                        text = shortHostLabel(recSite),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WarmMuted,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun FullscreenNormalPlayer(
+    exoPlayer: ExoPlayer,
+    onExitFullscreen: () -> Unit
+) {
+    val context = LocalContext.current
+
+    DisposableEffect(Unit) {
+        val activity = context as? ComponentActivity
+        val window = activity?.window
+        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = previousOrientation
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
+            },
+            modifier = Modifier.fillMaxSize()
+        )
+
+        IconButton(
+            onClick = onExitFullscreen,
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(top = 14.dp, end = 14.dp)
+                .size(40.dp)
+                .clip(CircleShape)
+                .background(Color.Black.copy(alpha = 0.55f))
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = "Exit Fullscreen",
+                tint = WarmIvory
+            )
+        }
+    }
+}
+
+@Composable
+private fun FullscreenCornerIcon(
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val stroke = 2.dp.toPx()
+        val len = size.minDimension * 0.34f
+        val w = size.width
+        val h = size.height
+
+        // Top-left
+        drawLine(tint, Offset(0f, 0f), Offset(len, 0f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, 0f), Offset(0f, len), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Top-right
+        drawLine(tint, Offset(w, 0f), Offset(w - len, 0f), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w, 0f), Offset(w, len), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Bottom-left
+        drawLine(tint, Offset(0f, h), Offset(len, h), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(0f, h), Offset(0f, h - len), strokeWidth = stroke, cap = StrokeCap.Round)
+        // Bottom-right
+        drawLine(tint, Offset(w, h), Offset(w - len, h), strokeWidth = stroke, cap = StrokeCap.Round)
+        drawLine(tint, Offset(w, h), Offset(w, h - len), strokeWidth = stroke, cap = StrokeCap.Round)
     }
 }
 
@@ -655,12 +1031,13 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
             title = directTitle,
             url = targetUrl,
             type = classifyMediaKind(targetUrl),
-            sourceTag = "Direct URL"
+            sourceTag = "Direct URL",
+            sourcePageUrl = targetUrl
         )
     }
 
     runSnifferSafe(targetUrl).forEach { item ->
-        combined[item.url] = item
+        combined[item.url] = item.copy(sourcePageUrl = targetUrl)
     }
 
     runCatching {
@@ -682,7 +1059,8 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
                     title = title,
                     url = src,
                     type = classifyMediaKind(src),
-                    sourceTag = "DOM Media Tag"
+                    sourceTag = "DOM Media Tag",
+                    sourcePageUrl = targetUrl
                 )
             }
         }
@@ -696,7 +1074,8 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
                     title = title,
                     url = href,
                     type = classifyMediaKind(href),
-                    sourceTag = "Link"
+                    sourceTag = "Link",
+                    sourcePageUrl = targetUrl
                 )
             }
         }
@@ -728,7 +1107,8 @@ private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
                 title = extractedTitle,
                 url = extractedUrl,
                 type = classifyMediaKind(extractedUrl),
-                sourceTag = extractedTag
+                sourceTag = extractedTag,
+                sourcePageUrl = targetUrl
             )
         }
     } catch (_: Throwable) {
@@ -761,7 +1141,7 @@ private fun FeedsTabContent(
     groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>>,
     focusedSite: String?,
     onToggleSiteFocus: (String) -> Unit,
-    onPlayMedia: (SniffedMedia) -> Unit,
+    onPlayMedia: (String, SniffedMedia) -> Unit,
     onDownloadMedia: (String, SniffedMedia) -> Unit,
     onQuickTestUrl: (String) -> Unit
 ) {
@@ -824,7 +1204,7 @@ private fun FeedsTabContent(
         } else {
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 220.dp),
+                contentPadding = PaddingValues(bottom = 180.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 items(groupedSections, key = { item -> item.key }) { entry ->
@@ -882,7 +1262,7 @@ private fun FeedsTabContent(
                                 Column(
                                     modifier = Modifier
                                         .width(228.dp)
-                                        .clickable { onPlayMedia(media) }
+                                        .clickable { onPlayMedia(site, media) }
                                 ) {
                                     MediaThumbnailBox(
                                         mediaUrl = media.url,
@@ -930,14 +1310,13 @@ private fun FeedsTabContent(
 private fun DownloadsTabContent(
     discoveredItems: List<Pair<String, SniffedMedia>>,
     offlineDownloads: Map<String, String>,
-    onPlayMedia: (SniffedMedia) -> Unit,
+    onPlayMedia: (String, SniffedMedia) -> Unit,
     onDownloadMedia: (String, SniffedMedia) -> Unit
 ) {
     val savedMedia = remember(discoveredItems.size, offlineDownloads.size) {
         discoveredItems
-            .map { item -> item.second }
-            .filter { media -> offlineDownloads.containsKey(media.url) }
-            .distinctBy { media -> media.url }
+            .filter { pair -> offlineDownloads.containsKey(pair.second.url) }
+            .distinctBy { pair -> pair.second.url }
     }
 
     val queuedMedia = remember(discoveredItems.size, offlineDownloads.size) {
@@ -950,7 +1329,7 @@ private fun DownloadsTabContent(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 220.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         if (savedMedia.isNotEmpty()) {
@@ -962,13 +1341,15 @@ private fun DownloadsTabContent(
                     color = WarmIvory
                 )
             }
-            items(savedMedia, key = { media -> "saved_${media.url}" }) { media ->
+            items(savedMedia, key = { pair -> "saved_${pair.second.url}" }) { pair ->
+                val site = pair.first
+                val media = pair.second
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(EspressoCard)
-                        .clickable { onPlayMedia(media) }
+                        .clickable { onPlayMedia(site, media) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1005,7 +1386,7 @@ private fun DownloadsTabContent(
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
                         .background(EspressoCard)
-                        .clickable { onPlayMedia(media) }
+                        .clickable { onPlayMedia(site, media) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
@@ -1060,6 +1441,7 @@ private fun SettingsAndVaultTabContent(
     activeWebUrl: String?,
     storedSources: List<StoredSourceProfile>,
     autoSaveCookies: Boolean,
+    openWebTrigger: Int,
     onToggleAutoSaveCookies: (Boolean) -> Unit,
     onSaveCurrentSource: (String, String?) -> Unit,
     onFetchSourceFeed: (StoredSourceProfile) -> Unit,
@@ -1071,11 +1453,17 @@ private fun SettingsAndVaultTabContent(
     var manualCookies by remember { mutableStateOf("") }
     var showBrowserPanel by remember { mutableStateOf(false) }
 
+    LaunchedEffect(openWebTrigger) {
+        if (openWebTrigger > 0) {
+            showBrowserPanel = true
+        }
+    }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(top = 6.dp, bottom = 220.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
         item {
@@ -1368,184 +1756,6 @@ private fun PersistentSiteWebViewer(
                 contentDescription = "Reload",
                 tint = AmberGold
             )
-        }
-    }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun MovableMiniVideoWindow(
-    exoPlayer: ExoPlayer,
-    onExpand: () -> Unit,
-    onClose: () -> Unit
-) {
-    val configuration = LocalConfiguration.current
-    val density = LocalDensity.current
-
-    val miniWidthDp = 224.dp
-    val miniHeightDp = 128.dp
-
-    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
-    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
-    val miniWidthPx = with(density) { miniWidthDp.toPx() }
-    val miniHeightPx = with(density) { miniHeightDp.toPx() }
-    val marginPx = with(density) { 14.dp.toPx() }
-    val bottomSafePx = with(density) { 124.dp.toPx() }
-
-    var offsetX by remember {
-        mutableFloatStateOf((screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx))
-    }
-    var offsetY by remember {
-        mutableFloatStateOf((screenHeightPx - miniHeightPx - bottomSafePx).coerceAtLeast(marginPx))
-    }
-
-    Box(
-        modifier = Modifier
-            .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-            .size(width = miniWidthDp, height = miniHeightDp)
-            .clip(RoundedCornerShape(20.dp))
-            .background(Color.Black)
-            .pointerInput(Unit) {
-                detectDragGestures { change, dragAmount ->
-                    change.consume()
-                    val maxX = (screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx)
-                    val maxY = (screenHeightPx - miniHeightPx - bottomSafePx).coerceAtLeast(marginPx)
-                    offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxX)
-                    offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxY)
-                }
-            }
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                }
-            },
-            modifier = Modifier
-                .fillMaxSize()
-                .clickable { onExpand() }
-        )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            IconButton(
-                onClick = onExpand,
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(IslandShell.copy(alpha = 0.88f))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowUp,
-                    contentDescription = "Expand",
-                    tint = AmberGold,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .size(30.dp)
-                    .clip(CircleShape)
-                    .background(IslandShell.copy(alpha = 0.88f))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close",
-                    tint = WarmIvory,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-    }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun ExpandedBorderlessPlayer(
-    exoPlayer: ExoPlayer,
-    onCollapse: () -> Unit,
-    onClose: () -> Unit
-) {
-    val context = LocalContext.current
-
-    DisposableEffect(Unit) {
-        val window = (context as? ComponentActivity)?.window
-        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
-
-        onDispose {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        Row(
-            modifier = Modifier
-                .align(Alignment.TopStart)
-                .fillMaxWidth()
-                .padding(
-                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
-                    start = 14.dp,
-                    end = 14.dp
-                ),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            IconButton(
-                onClick = onCollapse,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(IslandShell.copy(alpha = 0.88f))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Minimize",
-                    tint = AmberGold
-                )
-            }
-
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier
-                    .size(42.dp)
-                    .clip(CircleShape)
-                    .background(IslandShell.copy(alpha = 0.88f))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close",
-                    tint = WarmIvory
-                )
-            }
         }
     }
 }
