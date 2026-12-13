@@ -6,7 +6,9 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.os.Build
 import android.os.Bundle
+import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
 import android.webkit.WebView
@@ -89,7 +91,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.media3.common.MediaItem
-import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -109,6 +110,8 @@ import kotlin.math.roundToInt
 private const val PREFS_NAME = "universal_player_prefs"
 private const val KEY_SITES = "feed_websites_json"
 private const val KEY_DOWNLOADS = "saved_downloads_json"
+private const val DEFAULT_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
 data class SavedDownloadItem(
     val title: String,
@@ -130,9 +133,9 @@ private fun normalizeUrl(raw: String): String {
 
 private fun shortHostLabel(siteUrl: String): String {
     return try {
-        val host = URL(normalizeUrl(siteUrl)).host.orEmpty()
-        val clean = host.removePrefix("www.")
-        val path = URL(normalizeUrl(siteUrl)).path.orEmpty().trim('/')
+        val parsed = URL(normalizeUrl(siteUrl))
+        val clean = parsed.host.orEmpty().removePrefix("www.")
+        val path = parsed.path.orEmpty().trim('/')
         if (path.isEmpty()) clean else "$clean/${path.substringAfterLast('/')}"
     } catch (_: Exception) {
         siteUrl
@@ -241,7 +244,7 @@ private fun tryFetchMediaBitmap(mediaUrl: String): Bitmap? {
                 connectTimeout = 4000
                 readTimeout = 5000
                 instanceFollowRedirects = true
-                setRequestProperty("User-Agent", "Mozilla/5.0")
+                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
             }
             conn.inputStream.use { stream ->
                 BitmapFactory.decodeStream(stream)?.let { return it }
@@ -253,7 +256,7 @@ private fun tryFetchMediaBitmap(mediaUrl: String): Bitmap? {
     val retriever = MediaMetadataRetriever()
     return try {
         if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
-            retriever.setDataSource(mediaUrl, mapOf("User-Agent" to "Mozilla/5.0"))
+            retriever.setDataSource(mediaUrl, mapOf("User-Agent" to DEFAULT_USER_AGENT))
         } else {
             retriever.setDataSource(mediaUrl)
         }
@@ -270,12 +273,20 @@ private fun tryFetchMediaBitmap(mediaUrl: String): Bitmap? {
 }
 
 class MainActivity : ComponentActivity() {
+    private var sharedUrlState by mutableStateOf<String?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         WindowCompat.setDecorFitsSystemWindows(window, false)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode =
+                    WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
-        val sharedUrl = extractSharedUrl(intent)
+        sharedUrlState = extractSharedUrl(intent)
 
         setContent {
             val warmDarkColors = darkColorScheme(
@@ -294,7 +305,7 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    UniversalPlayerApp(initialSharedUrl = sharedUrl)
+                    UniversalPlayerApp(sharedUrl = sharedUrlState)
                 }
             }
         }
@@ -303,9 +314,7 @@ class MainActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
-        if (extractSharedUrl(intent) != null) {
-            recreate()
-        }
+        sharedUrlState = extractSharedUrl(intent)
     }
 
     private fun extractSharedUrl(intent: Intent?): String? {
@@ -319,7 +328,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-fun UniversalPlayerApp(initialSharedUrl: String?) {
+fun UniversalPlayerApp(sharedUrl: String?) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val sniffer = remember { MediaSniffer() }
@@ -348,14 +357,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
     }
 
     DisposableEffect(exoPlayer) {
-        val listener = object : Player.Listener {
-            override fun onIsPlayingChanged(playing: Boolean) {
-                // Keep listener attached for future playback state hooks
-            }
-        }
-        exoPlayer.addListener(listener)
         onDispose {
-            exoPlayer.removeListener(listener)
             exoPlayer.release()
         }
     }
@@ -376,39 +378,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         isPlayerExpanded = false
     }
 
-    fun registerAndSniffSite(rawUrl: String, switchToFeeds: Boolean = true) {
-        val normalized = normalizeUrl(rawUrl)
-        if (normalized.isEmpty()) return
-        val updated = (listOf(normalized) + websites).distinct()
-        websites = updated
-        saveWebsites(context, updated)
-        focusedSite = normalized
-
-        scope.launch {
-            isSniffing = true
-            if (switchToFeeds) selectedTab = 1
-            statusText = "Sniffing ${shortHostLabel(normalized)}..."
-            try {
-                val found = withContext(Dispatchers.IO) { sniffer.sniffUrl(normalized) }
-                val existingByUrl = feedItems.associateBy { it.second.url }.toMutableMap()
-                for (media in found) {
-                    existingByUrl[media.url] = normalized to media
-                }
-                feedItems = existingByUrl.values.toList()
-                statusText = if (found.isEmpty()) {
-                    "No playable streams found on ${shortHostLabel(normalized)}."
-                } else {
-                    "Sniffed ${found.size} item(s) from ${shortHostLabel(normalized)}."
-                }
-            } catch (_: Exception) {
-                statusText = "Could not sniff ${shortHostLabel(normalized)}."
-            } finally {
-                isSniffing = false
-            }
-        }
-    }
-
-    fun sniffWebsites(sitesToSniff: List<String>, switchToFeeds: Boolean = false) {
+    fun sniffSites(sitesToSniff: List<String>, switchToFeeds: Boolean, appendMode: Boolean) {
         val cleanSites = sitesToSniff.map { normalizeUrl(it) }.filter { it.isNotEmpty() }.distinct()
         if (cleanSites.isEmpty()) {
             statusText = "Add at least one website in Settings first."
@@ -421,32 +391,44 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         statusText = "Sniffing ${cleanSites.size} site(s)..."
 
         scope.launch {
-            val aggregated = mutableListOf<Pair<String, SniffedMedia>>()
-            val seenUrls = linkedSetOf<String>()
+            val mapByUrl = if (appendMode) {
+                feedItems.associateBy { it.second.url }.toMutableMap()
+            } else {
+                linkedMapOf()
+            }
             var errors = 0
 
             for (site in cleanSites) {
                 try {
                     val found = withContext(Dispatchers.IO) { sniffer.sniffUrl(site) }
                     for (media in found) {
-                        if (seenUrls.add(media.url)) {
-                            aggregated.add(site to media)
-                        }
+                        mapByUrl[media.url] = site to media
                     }
                 } catch (_: Exception) {
                     errors++
                 }
             }
 
-            feedItems = aggregated
+            val finalList = mapByUrl.values.toList()
+            feedItems = finalList
             isSniffing = false
-            statusText = if (aggregated.isEmpty()) {
+            statusText = if (finalList.isEmpty()) {
                 "No playable streams found across ${cleanSites.size} site(s)."
             } else {
                 val errNote = if (errors > 0) " ($errors site error(s))" else ""
-                "Feed updated: ${aggregated.size} item(s) from ${cleanSites.size} site(s)$errNote"
+                "Feed updated: ${finalList.size} item(s)$errNote"
             }
         }
+    }
+
+    fun registerAndSniffSite(rawUrl: String) {
+        val normalized = normalizeUrl(rawUrl)
+        if (normalized.isEmpty()) return
+        val updated = (listOf(normalized) + websites).distinct()
+        websites = updated
+        saveWebsites(context, updated)
+        focusedSite = normalized
+        sniffSites(listOf(normalized), switchToFeeds = true, appendMode = true)
     }
 
     fun queueDownload(site: String, media: SniffedMedia) {
@@ -478,7 +460,21 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                         else -> ".mp4"
                     }
                     val outFile = File(dir, "${safeName}_${System.currentTimeMillis()}$ext")
-                    URL(media.url).openStream().use { input ->
+                    val cookieHeader = try {
+                        CookieManager.getInstance().getCookie(media.url)
+                    } catch (_: Exception) {
+                        null
+                    }
+                    val conn = (URL(media.url).openConnection() as HttpURLConnection).apply {
+                        connectTimeout = 8000
+                        readTimeout = 15000
+                        instanceFollowRedirects = true
+                        setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
+                        if (!cookieHeader.isNullOrBlank()) {
+                            setRequestProperty("Cookie", cookieHeader)
+                        }
+                    }
+                    conn.inputStream.use { input ->
                         FileOutputStream(outFile).use { output ->
                             val buffer = ByteArray(8192)
                             var read: Int
@@ -506,12 +502,12 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         }
     }
 
-    LaunchedEffect(initialSharedUrl) {
-        val shared = normalizeUrl(initialSharedUrl ?: "")
+    LaunchedEffect(sharedUrl) {
+        val shared = normalizeUrl(sharedUrl ?: "")
         if (shared.isNotEmpty()) {
-            registerAndSniffSite(shared, switchToFeeds = true)
+            registerAndSniffSite(shared)
         } else if (websites.isNotEmpty() && feedItems.isEmpty()) {
-            sniffWebsites(websites, switchToFeeds = false)
+            sniffSites(websites, switchToFeeds = false, appendMode = false)
         }
     }
 
@@ -555,7 +551,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                     focusedSite = focusedSite,
                     isSniffing = isSniffing,
                     onClearFocusedSite = { focusedSite = null },
-                    onRefreshFeeds = { sniffWebsites(websites, switchToFeeds = false) },
+                    onRefreshFeeds = { sniffSites(websites, switchToFeeds = false, appendMode = false) },
                     onOpenWebViewer = {
                         webViewerUrl = focusedSite ?: websites.firstOrNull() ?: "https://www.nasa.gov"
                     }
@@ -608,10 +604,10 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                                 websites = updated
                                 saveWebsites(context, updated)
                                 newSiteInput = ""
-                                sniffWebsites(listOf(normalized), switchToFeeds = false)
+                                sniffSites(listOf(normalized), switchToFeeds = false, appendMode = true)
                             }
                         },
-                        onSniffAll = { sniffWebsites(websites, switchToFeeds = true) },
+                        onSniffAll = { sniffSites(websites, switchToFeeds = true, appendMode = false) },
                         onOpenWebViewer = { site -> webViewerUrl = site },
                         onSelectSiteFeed = { site ->
                             focusedSite = site
@@ -632,7 +628,10 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
             MovableMiniVideoWindow(
                 exoPlayer = exoPlayer,
                 onExpand = { isPlayerExpanded = true },
-                onClose = { stopPlayer() }
+                onClose = { stopPlayer() },
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .navigationBarsPadding()
             )
         }
 
@@ -652,7 +651,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                 onClose = { webViewerUrl = null },
                 onSniffPageUrl = { pageUrl ->
                     webViewerUrl = null
-                    registerAndSniffSite(pageUrl, switchToFeeds = true)
+                    registerAndSniffSite(pageUrl)
                 }
             )
         }
@@ -689,14 +688,13 @@ private fun ExpandedBorderlessPlayer(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .statusBarsPadding()
                 .align(Alignment.TopCenter)
                 .background(
                     Brush.verticalGradient(
-                        colors = listOf(Color(0x99000000), Color.Transparent)
+                        colors = listOf(Color(0xA6000000), Color.Transparent)
                     )
                 )
-                .padding(horizontal = 12.dp, vertical = 2.dp),
+                .padding(horizontal = 12.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
@@ -772,9 +770,7 @@ private fun ScreenHeader(
                     Text("All Sites", style = MaterialTheme.typography.labelMedium)
                 }
             }
-            IconButton(
-                onClick = onOpenWebViewer
-            ) {
+            IconButton(onClick = onOpenWebViewer) {
                 Icon(
                     imageVector = Icons.Rounded.Search,
                     contentDescription = "Open WebViewer",
@@ -1166,15 +1162,14 @@ private fun SettingsTabContent(
 private fun MovableMiniVideoWindow(
     exoPlayer: ExoPlayer,
     onExpand: () -> Unit,
-    onClose: () -> Unit
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(-130f) }
 
     Box(
-        modifier = Modifier
-            .align(Alignment.BottomCenter)
-            .navigationBarsPadding()
+        modifier = modifier
             .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
             .size(width = 188.dp, height = 112.dp)
             .clip(RoundedCornerShape(16.dp))
@@ -1295,6 +1290,7 @@ private fun PersistentSiteWebViewer(
                         WebView(ctx).apply {
                             settings.javaScriptEnabled = true
                             settings.domStorageEnabled = true
+                            settings.userAgentString = DEFAULT_USER_AGENT
                             val cookieManager = CookieManager.getInstance()
                             cookieManager.setAcceptCookie(true)
                             cookieManager.setAcceptThirdPartyCookies(this, true)
@@ -1316,6 +1312,7 @@ private fun PersistentSiteWebViewer(
                     },
                     onRelease = { view ->
                         CookieManager.getInstance().flush()
+                        view.stopLoading()
                         view.destroy()
                     },
                     modifier = Modifier.fillMaxSize()
@@ -1419,8 +1416,7 @@ private fun FloatingNavIsland(
         ) {
             NavIslandSlot(
                 selected = selectedTab == 0,
-                onClick = { onSelectTab(0) },
-                contentDescription = "Downloads"
+                onClick = { onSelectTab(0) }
             ) { tint ->
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
@@ -1432,8 +1428,7 @@ private fun FloatingNavIsland(
 
             NavIslandSlot(
                 selected = selectedTab == 1,
-                onClick = { onSelectTab(1) },
-                contentDescription = "Feeds"
+                onClick = { onSelectTab(1) }
             ) { tint ->
                 Icon(
                     imageVector = Icons.Rounded.List,
@@ -1445,8 +1440,7 @@ private fun FloatingNavIsland(
 
             NavIslandSlot(
                 selected = selectedTab == 2,
-                onClick = { onSelectTab(2) },
-                contentDescription = "Settings"
+                onClick = { onSelectTab(2) }
             ) { tint ->
                 Icon(
                     imageVector = Icons.Rounded.Settings,
@@ -1463,7 +1457,6 @@ private fun FloatingNavIsland(
 private fun NavIslandSlot(
     selected: Boolean,
     onClick: () -> Unit,
-    contentDescription: String,
     icon: @Composable (Color) -> Unit
 ) {
     val bgColor = if (selected) Color(0xFFE5A93C) else Color.Transparent
