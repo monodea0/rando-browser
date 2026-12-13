@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -23,6 +25,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -191,28 +194,68 @@ private fun saveDownloads(context: Context, downloads: List<SavedDownloadItem>) 
         .apply()
 }
 
-private fun tryFetchImageBitmap(mediaUrl: String): Bitmap? {
+private fun tryFetchMediaBitmap(mediaUrl: String): Bitmap? {
+    if (mediaUrl.isBlank()) return null
+
+    val localFile = File(mediaUrl)
+    if (localFile.exists() && localFile.isFile) {
+        BitmapFactory.decodeFile(localFile.absolutePath)?.let { return it }
+        val retriever = MediaMetadataRetriever()
+        return try {
+            retriever.setDataSource(localFile.absolutePath)
+            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                ?: retriever.frameAtTime
+        } catch (_: Exception) {
+            null
+        } finally {
+            try {
+                retriever.release()
+            } catch (_: Exception) {
+            }
+        }
+    }
+
     val lower = mediaUrl.lowercase()
     val looksLikeImage = lower.contains(".jpg") || lower.contains(".jpeg") ||
-        lower.contains(".png") || lower.contains(".webp")
-    if (!looksLikeImage) return null
+        lower.contains(".png") || lower.contains(".webp") || lower.contains(".gif")
 
+    if (looksLikeImage) {
+        try {
+            val conn = (URL(mediaUrl).openConnection() as HttpURLConnection).apply {
+                connectTimeout = 4000
+                readTimeout = 5000
+                instanceFollowRedirects = true
+                setRequestProperty("User-Agent", "Mozilla/5.0")
+            }
+            conn.inputStream.use { stream ->
+                BitmapFactory.decodeStream(stream)?.let { return it }
+            }
+        } catch (_: Exception) {
+        }
+    }
+
+    val retriever = MediaMetadataRetriever()
     return try {
-        val conn = (URL(mediaUrl).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 4000
-            readTimeout = 5000
-            instanceFollowRedirects = true
+        if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
+            retriever.setDataSource(mediaUrl, mapOf("User-Agent" to "Mozilla/5.0"))
+        } else {
+            retriever.setDataSource(mediaUrl)
         }
-        conn.inputStream.use { stream ->
-            BitmapFactory.decodeStream(stream)
-        }
+        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+            ?: retriever.frameAtTime
     } catch (_: Exception) {
         null
+    } finally {
+        try {
+            retriever.release()
+        } catch (_: Exception) {
+        }
     }
 }
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
 
         val sharedUrl = extractSharedUrl(intent)
@@ -272,7 +315,6 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
 
     var feedItems by remember { mutableStateOf<List<Pair<String, SniffedMedia>>>(emptyList()) }
     var focusedSite by remember { mutableStateOf<String?>(null) }
-    var feedSearch by remember { mutableStateOf("") }
     var downloadSearch by remember { mutableStateOf("") }
     var downloads by remember { mutableStateOf(loadDownloads(context)) }
 
@@ -422,17 +464,8 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         }
     }
 
-    val filteredFeed = remember(feedItems, feedSearch, focusedSite) {
-        val q = feedSearch.trim().lowercase()
-        feedItems.filter { (site, media) ->
-            val siteMatches = focusedSite == null || site == focusedSite
-            val queryMatches = q.isEmpty() ||
-                media.title.lowercase().contains(q) ||
-                media.url.lowercase().contains(q) ||
-                media.type.name.lowercase().contains(q) ||
-                site.lowercase().contains(q)
-            siteMatches && queryMatches
-        }
+    val filteredFeed = remember(feedItems, focusedSite) {
+        if (focusedSite == null) feedItems else feedItems.filter { it.first == focusedSite }
     }
 
     val groupedFeedSections = remember(filteredFeed) {
@@ -457,7 +490,8 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             val sectionTitle = when (selectedTab) {
                 0 -> "Downloads"
@@ -501,53 +535,66 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                 }
             }
 
-            // Expanded player view (only when user taps the mini player to open it)
+            // Borderless expanded player (no outer card or border)
             if (activeUri != null && isPlayerExpanded) {
-                Spacer(modifier = Modifier.height(8.dp))
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f))
+                Spacer(modifier = Modifier.height(6.dp))
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(230.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(Color.Black)
                 ) {
-                    Column(modifier = Modifier.padding(10.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = activeTitle ?: "Stream",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = true
+                            }
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .background(
+                                Brush.verticalGradient(
+                                    colors = listOf(Color(0xAA000000), Color.Transparent)
+                                )
                             )
-                            IconButton(onClick = { isPlayerExpanded = false }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                                    contentDescription = "Minimize Player"
-                                )
-                            }
-                            IconButton(onClick = { stopPlayer() }) {
-                                Icon(
-                                    imageVector = Icons.Rounded.Close,
-                                    contentDescription = "Close Player"
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        AndroidView(
-                            factory = { ctx ->
-                                PlayerView(ctx).apply {
-                                    player = exoPlayer
-                                    useController = true
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(220.dp)
-                                .clip(RoundedCornerShape(12.dp))
+                            .padding(horizontal = 10.dp, vertical = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = activeTitle ?: "Stream",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+                        IconButton(
+                            onClick = { isPlayerExpanded = false },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                contentDescription = "Minimize Player",
+                                tint = Color.White
+                            )
+                        }
+                        IconButton(
+                            onClick = { stopPlayer() },
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close Player",
+                                tint = Color.White
+                            )
+                        }
                     }
                 }
             }
@@ -568,7 +615,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 156.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         if (filteredDownloads.isEmpty()) {
                             item {
@@ -587,51 +634,45 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                                 } else {
                                     item.url
                                 }
-                                Card(
+                                Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .clickable { playUri(item.title, playbackTarget, expandImmediately = false) },
-                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                                        .clickable { playUri(item.title, playbackTarget, expandImmediately = false) }
+                                        .padding(vertical = 4.dp),
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(12.dp),
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        MediaThumbnailBox(
-                                            mediaUrl = playbackTarget,
-                                            typeLabel = item.typeName,
-                                            modifier = Modifier.size(width = 76.dp, height = 52.dp)
+                                    MediaThumbnailBox(
+                                        mediaUrl = playbackTarget,
+                                        typeLabel = item.typeName,
+                                        modifier = Modifier.size(width = 88.dp, height = 56.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = item.title,
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.SemiBold,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
                                         )
-                                        Spacer(modifier = Modifier.width(10.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = item.title,
-                                                style = MaterialTheme.typography.titleSmall,
-                                                fontWeight = FontWeight.SemiBold,
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Spacer(modifier = Modifier.height(2.dp))
-                                            Text(
-                                                text = if (item.localPath != null) "Offline file ready" else "Stream saved",
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.primary
-                                            )
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = if (item.localPath != null) "Offline file ready" else "Stream saved",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    IconButton(
+                                        onClick = {
+                                            val updated = downloads.filterNot { it.url == item.url }
+                                            downloads = updated
+                                            saveDownloads(context, updated)
                                         }
-                                        IconButton(
-                                            onClick = {
-                                                val updated = downloads.filterNot { it.url == item.url }
-                                                downloads = updated
-                                                saveDownloads(context, updated)
-                                            }
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.Delete,
-                                                contentDescription = "Remove Download"
-                                            )
-                                        }
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.Delete,
+                                            contentDescription = "Remove Download"
+                                        )
                                     }
                                 }
                             }
@@ -640,16 +681,6 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                 }
 
                 1 -> {
-                    OutlinedTextField(
-                        value = feedSearch,
-                        onValueChange = { feedSearch = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Search sniffed feed") },
-                        singleLine = true
-                    )
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -675,7 +706,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                     LazyColumn(
                         modifier = Modifier.fillMaxSize(),
                         contentPadding = PaddingValues(bottom = 164.dp),
-                        verticalArrangement = Arrangement.spacedBy(18.dp)
+                        verticalArrangement = Arrangement.spacedBy(20.dp)
                     ) {
                         items(groupedFeedSections, key = { it.key }) { (site, siteItems) ->
                             Column(modifier = Modifier.fillMaxWidth()) {
@@ -729,59 +760,54 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                                 Spacer(modifier = Modifier.height(8.dp))
 
                                 LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
                                     contentPadding = PaddingValues(end = 6.dp)
                                 ) {
                                     items(siteItems, key = { it.second.url }) { (_, media) ->
-                                        Card(
+                                        Column(
                                             modifier = Modifier
                                                 .width(196.dp)
                                                 .clickable {
                                                     playUri(media.title, media.url, expandImmediately = false)
-                                                },
-                                            colors = CardDefaults.cardColors(
-                                                containerColor = MaterialTheme.colorScheme.surface
-                                            ),
-                                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
+                                                }
                                         ) {
-                                            Column(modifier = Modifier.padding(8.dp)) {
-                                                MediaThumbnailBox(
-                                                    mediaUrl = media.url,
-                                                    typeLabel = media.type.name,
-                                                    modifier = Modifier
-                                                        .fillMaxWidth()
-                                                        .height(104.dp)
-                                                )
-                                                Spacer(modifier = Modifier.height(8.dp))
-                                                Text(
-                                                    text = media.title,
-                                                    style = MaterialTheme.typography.titleSmall,
-                                                    fontWeight = FontWeight.SemiBold,
-                                                    maxLines = 2,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                Text(
-                                                    text = media.sourceTag,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.End
+                                            MediaThumbnailBox(
+                                                mediaUrl = media.url,
+                                                typeLabel = media.type.name,
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .height(112.dp)
+                                            )
+                                            Spacer(modifier = Modifier.height(6.dp))
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                verticalAlignment = Alignment.Top
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = media.title,
+                                                        style = MaterialTheme.typography.titleSmall,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 2,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = media.sourceTag,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                IconButton(
+                                                    onClick = { queueDownload(site, media) },
+                                                    modifier = Modifier.size(32.dp)
                                                 ) {
-                                                    IconButton(
-                                                        onClick = { queueDownload(site, media) },
-                                                        modifier = Modifier.size(34.dp)
-                                                    ) {
-                                                        Icon(
-                                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                            contentDescription = "Download Item",
-                                                            tint = MaterialTheme.colorScheme.primary
-                                                        )
-                                                    }
+                                                    Icon(
+                                                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                        contentDescription = "Download Item",
+                                                        tint = MaterialTheme.colorScheme.primary
+                                                    )
                                                 }
                                             }
                                         }
@@ -1012,15 +1038,15 @@ private fun MediaThumbnailBox(
     var bitmap by remember(mediaUrl) { mutableStateOf<Bitmap?>(null) }
 
     LaunchedEffect(mediaUrl) {
-        bitmap = withContext(Dispatchers.IO) { tryFetchImageBitmap(mediaUrl) }
+        bitmap = withContext(Dispatchers.IO) { tryFetchMediaBitmap(mediaUrl) }
     }
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(10.dp))
+            .clip(RoundedCornerShape(12.dp))
             .background(
                 Brush.linearGradient(
-                    colors = listOf(Color(0xFF33281E), Color(0xFF1B1510))
+                    colors = listOf(Color(0xFF2B2219), Color(0xFF17130F))
                 )
             ),
         contentAlignment = Alignment.Center
@@ -1046,9 +1072,9 @@ private fun MediaThumbnailBox(
             modifier = Modifier
                 .align(Alignment.TopStart)
                 .padding(6.dp)
-                .clip(RoundedCornerShape(6.dp))
-                .background(Color(0xCC14110E))
-                .padding(horizontal = 6.dp, vertical = 2.dp)
+                .clip(CircleShape)
+                .background(Color(0xB814110E))
+                .padding(horizontal = 8.dp, vertical = 2.dp)
         ) {
             Text(
                 text = typeLabel,
