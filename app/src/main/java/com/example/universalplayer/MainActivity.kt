@@ -1,7 +1,6 @@
 package com.example.universalplayer
 
 import android.annotation.SuppressLint
-import android.content.ContentValues
 import android.content.Context
 import android.graphics.Bitmap
 import android.media.MediaMetadataRetriever
@@ -9,8 +8,6 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Environment
-import android.provider.MediaStore
-import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
@@ -38,7 +35,6 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -114,6 +110,19 @@ import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
+
+enum class MediaKind {
+    VIDEO,
+    AUDIO,
+    STREAM
+}
+
+data class SniffedMedia(
+    val title: String,
+    val url: String,
+    val type: MediaKind = MediaKind.VIDEO,
+    val sourceTag: String = "Sniffed"
+)
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -191,15 +200,18 @@ fun UniversalPlayerApp() {
         }
     }
 
-    val groupedSections = remember(discoveredItems.size, focusedSite) {
-        val grouped = discoveredItems.groupBy { it.first }
-        val filtered = if (focusedSite != null && grouped.containsKey(focusedSite)) {
-            grouped.filterKeys { it == focusedSite }
-        } else {
-            grouped
+    val groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>> =
+        remember(discoveredItems.size, focusedSite) {
+            val grouped: Map<String, List<Pair<String, SniffedMedia>>> =
+                discoveredItems.groupBy { entry: Pair<String, SniffedMedia> -> entry.first }
+            val filtered: Map<String, List<Pair<String, SniffedMedia>>> =
+                if (focusedSite != null && grouped.containsKey(focusedSite)) {
+                    grouped.filterKeys { key: String -> key == focusedSite }
+                } else {
+                    grouped
+                }
+            filtered.entries.toList()
         }
-        filtered.entries.toList()
-    }
 
     fun triggerSniff(rawUrl: String) {
         val normalized = normalizeUrl(rawUrl)
@@ -210,14 +222,15 @@ fun UniversalPlayerApp() {
         statusText = "Sniffing $normalized..."
 
         scope.launch {
-            val found = withContext(Dispatchers.IO) {
-                runCatching { MediaSniffer.sniff(normalized) }.getOrDefault(emptyList())
+            val found: List<SniffedMedia> = withContext(Dispatchers.IO) {
+                runSnifferSafe(normalized)
             }
             val host = shortHostLabel(normalized)
             var addedCount = 0
-            found.forEach { item ->
-                if (discoveredItems.none { it.second.url == item.url }) {
-                    discoveredItems.add(0, host to item)
+            found.forEach { item: SniffedMedia ->
+                if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == item.url }) {
+                    val entryPair: Pair<String, SniffedMedia> = host to item
+                    discoveredItems.add(0, entryPair)
                     addedCount++
                 }
             }
@@ -344,14 +357,15 @@ fun UniversalPlayerApp() {
                         targetUrl = activeWebUrl ?: "https://example.com",
                         onMediaIntercepted = { mediaUrl ->
                             val host = shortHostLabel(activeWebUrl ?: mediaUrl)
-                            if (discoveredItems.none { it.second.url == mediaUrl }) {
+                            if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == mediaUrl }) {
                                 val detected = SniffedMedia(
                                     title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
                                     url = mediaUrl,
-                                    type = SniffedMedia.MediaType.VIDEO,
+                                    type = MediaKind.VIDEO,
                                     sourceTag = "WebView Sniff"
                                 )
-                                discoveredItems.add(0, host to detected)
+                                val itemPair: Pair<String, SniffedMedia> = host to detected
+                                discoveredItems.add(0, itemPair)
                                 statusText = "Captured stream from $host"
                             }
                         }
@@ -397,6 +411,62 @@ fun UniversalPlayerApp() {
     }
 }
 
+private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
+    return try {
+        val snifferClass = Class.forName("com.example.universalplayer.MediaSniffer")
+        val method = snifferClass.methods.firstOrNull { m ->
+            m.name == "sniff" && m.parameterTypes.size == 1 && m.parameterTypes[0] == String::class.java
+        } ?: return emptyList()
+
+        val rawResult = method.invoke(null, targetUrl) as? Iterable<*> ?: return emptyList()
+        rawResult.mapNotNull { element ->
+            if (element == null) return@mapNotNull null
+            if (element is SniffedMedia) return@mapNotNull element
+
+            val cls = element.javaClass
+            val extractedUrl = readStringProp(cls, element, "url", "getUrl", "mediaUrl", "getMediaUrl")
+                ?: return@mapNotNull null
+            val extractedTitle = readStringProp(cls, element, "title", "getTitle", "name", "getName")
+                ?: extractedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media Item" }
+            val extractedTag = readStringProp(cls, element, "sourceTag", "getSourceTag", "tag", "getTag")
+                ?: "MediaSniffer"
+            val extractedKind = when {
+                extractedUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
+                    extractedUrl.substringBefore('?').lowercase().endsWith(".mpd") -> MediaKind.STREAM
+                extractedUrl.substringBefore('?').lowercase().endsWith(".mp3") ||
+                    extractedUrl.substringBefore('?').lowercase().endsWith(".aac") -> MediaKind.AUDIO
+                else -> MediaKind.VIDEO
+            }
+            SniffedMedia(
+                title = extractedTitle,
+                url = extractedUrl,
+                type = extractedKind,
+                sourceTag = extractedTag
+            )
+        }
+    } catch (_: Throwable) {
+        emptyList()
+    }
+}
+
+private fun readStringProp(cls: Class<*>, instance: Any, vararg names: String): String? {
+    for (name in names) {
+        try {
+            val method = cls.getMethod(name)
+            val value = method.invoke(instance) as? String
+            if (!value.isNullOrBlank()) return value
+        } catch (_: Throwable) {
+        }
+        try {
+            val field = cls.getField(name)
+            val value = field.get(instance) as? String
+            if (!value.isNullOrBlank()) return value
+        } catch (_: Throwable) {
+        }
+    }
+    return null
+}
+
 @Composable
 private fun FeedsTabContent(
     statusText: String,
@@ -439,7 +509,7 @@ private fun FeedsTabContent(
             contentPadding = PaddingValues(bottom = 204.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            items(groupedSections, key = { it.key }) { entry ->
+            items(groupedSections, key = { item -> item.key }) { entry ->
                 val site = entry.key
                 val siteItems = entry.value
 
@@ -495,7 +565,7 @@ private fun FeedsTabContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(end = 6.dp)
                     ) {
-                        items(siteItems, key = { it.second.url }) { pair ->
+                        items(siteItems, key = { item -> item.second.url }) { pair ->
                             val media = pair.second
                             Column(
                                 modifier = Modifier
@@ -557,7 +627,7 @@ private fun OfflineDownloadsTab(
     onPlayMedia: (SniffedMedia) -> Unit
 ) {
     val savedMedia = remember(discoveredItems.size, offlineDownloads.size) {
-        discoveredItems.map { it.second }.filter { offlineDownloads.containsKey(it.url) }.distinctBy { it.url }
+        discoveredItems.map { item -> item.second }.filter { media -> offlineDownloads.containsKey(media.url) }.distinctBy { media -> media.url }
     }
 
     if (savedMedia.isEmpty()) {
@@ -576,7 +646,7 @@ private fun OfflineDownloadsTab(
             contentPadding = PaddingValues(vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(savedMedia, key = { it.url }) { media ->
+            items(savedMedia, key = { media -> media.url }) { media ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
