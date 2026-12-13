@@ -1,41 +1,48 @@
 package com.example.universalplayer
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
 import android.content.Context
-import android.content.Intent
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -43,25 +50,22 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
-import androidx.compose.material.icons.rounded.List
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
-import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -71,807 +75,324 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import com.example.universalplayer.sniffer.MediaSniffer
-import com.example.universalplayer.sniffer.SniffedMedia
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
+import okhttp3.OkHttpClient
+import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
-import java.net.HttpURLConnection
-import java.net.URL
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
-private const val PREFS_NAME = "universal_player_prefs"
-private const val KEY_SITES = "feed_websites_json"
-private const val KEY_DOWNLOADS = "saved_downloads_json"
-private const val DEFAULT_USER_AGENT =
-    "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
-
-data class SavedDownloadItem(
-    val title: String,
-    val url: String,
-    val typeName: String,
-    val sourceSite: String,
-    val localPath: String?
-)
-
-private fun normalizeUrl(raw: String): String {
-    val trimmed = raw.trim()
-    if (trimmed.isEmpty()) return ""
-    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-        trimmed
-    } else {
-        "https://$trimmed"
-    }
-}
-
-private fun shortHostLabel(siteUrl: String): String {
-    return try {
-        val parsed = URL(normalizeUrl(siteUrl))
-        val clean = parsed.host.orEmpty().removePrefix("www.")
-        val path = parsed.path.orEmpty().trim('/')
-        if (path.isEmpty()) clean else "$clean/${path.substringAfterLast('/')}"
-    } catch (_: Exception) {
-        siteUrl
-    }
-}
-
-private fun loadWebsites(context: Context): List<String> {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val raw = prefs.getString(KEY_SITES, null) ?: return listOf(
-        "https://archive.org/details/BigBuckBunny_328",
-        "https://www.nasa.gov"
-    )
-    return try {
-        val arr = JSONArray(raw)
-        buildList {
-            for (i in 0 until arr.length()) {
-                val s = arr.optString(i).trim()
-                if (s.isNotEmpty()) add(s)
-            }
-        }
-    } catch (_: Exception) {
-        emptyList()
-    }
-}
-
-private fun saveWebsites(context: Context, sites: List<String>) {
-    val arr = JSONArray()
-    sites.forEach { arr.put(it) }
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(KEY_SITES, arr.toString())
-        .apply()
-}
-
-private fun loadDownloads(context: Context): List<SavedDownloadItem> {
-    val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-    val raw = prefs.getString(KEY_DOWNLOADS, null) ?: return emptyList()
-    return try {
-        val arr = JSONArray(raw)
-        buildList {
-            for (i in 0 until arr.length()) {
-                val obj = arr.optJSONObject(i) ?: continue
-                add(
-                    SavedDownloadItem(
-                        title = obj.optString("title", "Untitled"),
-                        url = obj.optString("url", ""),
-                        typeName = obj.optString("typeName", "VIDEO"),
-                        sourceSite = obj.optString("sourceSite", ""),
-                        localPath = obj.optString("localPath").ifBlank { null }
-                    )
-                )
-            }
-        }
-    } catch (_: Exception) {
-        emptyList()
-    }
-}
-
-private fun saveDownloads(context: Context, downloads: List<SavedDownloadItem>) {
-    val arr = JSONArray()
-    downloads.forEach { item ->
-        arr.put(
-            JSONObject().apply {
-                put("title", item.title)
-                put("url", item.url)
-                put("typeName", item.typeName)
-                put("sourceSite", item.sourceSite)
-                put("localPath", item.localPath ?: "")
-            }
-        )
-    }
-    context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        .edit()
-        .putString(KEY_DOWNLOADS, arr.toString())
-        .apply()
-}
-
-private fun tryFetchMediaBitmap(mediaUrl: String): Bitmap? {
-    if (mediaUrl.isBlank()) return null
-
-    val localFile = File(mediaUrl)
-    if (localFile.exists() && localFile.isFile) {
-        BitmapFactory.decodeFile(localFile.absolutePath)?.let { return it }
-        val retriever = MediaMetadataRetriever()
-        return try {
-            retriever.setDataSource(localFile.absolutePath)
-            retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.frameAtTime
-        } catch (_: Exception) {
-            null
-        } finally {
-            try {
-                retriever.release()
-            } catch (_: Exception) {
-            }
-        }
-    }
-
-    val lower = mediaUrl.lowercase()
-    val looksLikeImage = lower.contains(".jpg") || lower.contains(".jpeg") ||
-        lower.contains(".png") || lower.contains(".webp") || lower.contains(".gif")
-
-    if (looksLikeImage) {
-        try {
-            val conn = (URL(mediaUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 4000
-                readTimeout = 5000
-                instanceFollowRedirects = true
-                setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
-            }
-            conn.inputStream.use { stream ->
-                BitmapFactory.decodeStream(stream)?.let { return it }
-            }
-        } catch (_: Exception) {
-        }
-    }
-
-    val retriever = MediaMetadataRetriever()
-    return try {
-        if (mediaUrl.startsWith("http://") || mediaUrl.startsWith("https://")) {
-            retriever.setDataSource(mediaUrl, mapOf("User-Agent" to DEFAULT_USER_AGENT))
-        } else {
-            retriever.setDataSource(mediaUrl)
-        }
-        retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            ?: retriever.frameAtTime
-    } catch (_: Exception) {
-        null
-    } finally {
-        try {
-            retriever.release()
-        } catch (_: Exception) {
-        }
-    }
-}
-
 class MainActivity : ComponentActivity() {
-    private var sharedUrlState by mutableStateOf<String?>(null)
-
     override fun onCreate(savedInstanceState: Bundle?) {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
+        enableEdgeToEdge()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode =
                     WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
         }
-        enableEdgeToEdge()
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         super.onCreate(savedInstanceState)
 
-        sharedUrlState = extractSharedUrl(intent)
-
         setContent {
-            val warmDarkColors = darkColorScheme(
-                background = Color(0xFF14110E),
-                surface = Color(0xFF211B16),
-                surfaceVariant = Color(0xFF2B231C),
-                primary = Color(0xFFE5A93C),
-                onPrimary = Color(0xFF1A1205),
-                onBackground = Color(0xFFF5EFE6),
-                onSurface = Color(0xFFF5EFE6),
-                outline = Color(0xFF4A3F35)
-            )
-
-            MaterialTheme(colorScheme = warmDarkColors) {
+            MaterialTheme(colorScheme = darkColorScheme()) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
-                    UniversalPlayerApp(sharedUrl = sharedUrlState)
+                    UniversalPlayerApp()
                 }
             }
         }
     }
-
-    override fun onNewIntent(intent: Intent) {
-        super.onNewIntent(intent)
-        setIntent(intent)
-        sharedUrlState = extractSharedUrl(intent)
-    }
-
-    private fun extractSharedUrl(intent: Intent?): String? {
-        if (intent?.action == Intent.ACTION_SEND && intent.type == "text/plain") {
-            val text = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim() ?: return null
-            val urlRegex = Regex("https?://\\S+")
-            return urlRegex.find(text)?.value ?: text
-        }
-        return null
-    }
 }
 
+private const val DESKTOP_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
+@OptIn(UnstableApi::class)
 @Composable
-fun UniversalPlayerApp(sharedUrl: String?) {
+fun UniversalPlayerApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val sniffer = remember { MediaSniffer() }
 
-    // 0 = Downloads, 1 = Feeds, 2 = Settings
-    var selectedTab by remember { mutableIntStateOf(1) }
-
-    var websites by remember { mutableStateOf(loadWebsites(context)) }
-    var newSiteInput by remember { mutableStateOf("") }
-
-    var feedItems by remember { mutableStateOf<List<Pair<String, SniffedMedia>>>(emptyList()) }
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var urlInput by remember { mutableStateOf("") }
+    var activeWebUrl by remember { mutableStateOf<String?>(null) }
     var focusedSite by remember { mutableStateOf<String?>(null) }
-    var downloadSearch by remember { mutableStateOf("") }
-    var downloads by remember { mutableStateOf(loadDownloads(context)) }
-
-    var webViewerUrl by remember { mutableStateOf<String?>(null) }
-
-    var activeTitle by remember { mutableStateOf<String?>(null) }
-    var activeUri by remember { mutableStateOf<String?>(null) }
-    var isPlayerExpanded by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Ready to sniff or browse") }
     var isSniffing by remember { mutableStateOf(false) }
-    var statusText by remember { mutableStateOf("Ready to sniff site feeds.") }
+
+    val discoveredItems = remember { mutableStateListOf<Pair<String, SniffedMedia>>() }
+    val offlineDownloads = remember { mutableStateMapOf<String, String>() }
+
+    var activeMedia by remember { mutableStateOf<SniffedMedia?>(null) }
+    var isPlayerExpanded by remember { mutableStateOf(false) }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build()
+        ExoPlayer.Builder(context).build().apply {
+            playWhenReady = true
+        }
     }
 
-    DisposableEffect(exoPlayer) {
+    DisposableEffect(Unit) {
         onDispose {
             exoPlayer.release()
         }
     }
 
-    fun playUri(title: String, uri: String, expandImmediately: Boolean = false) {
-        activeTitle = title
-        activeUri = uri
-        isPlayerExpanded = expandImmediately
-        exoPlayer.setMediaItem(MediaItem.fromUri(uri))
-        exoPlayer.prepare()
-        exoPlayer.playWhenReady = true
+    LaunchedEffect(activeMedia) {
+        val media = activeMedia
+        if (media != null) {
+            val localPath = offlineDownloads[media.url]
+            val targetUri = if (localPath != null && File(localPath).exists()) {
+                Uri.fromFile(File(localPath))
+            } else {
+                Uri.parse(media.url)
+            }
+            exoPlayer.setMediaItem(MediaItem.fromUri(targetUri))
+            exoPlayer.prepare()
+            exoPlayer.playWhenReady = true
+        } else {
+            exoPlayer.pause()
+        }
     }
 
-    fun stopPlayer() {
-        exoPlayer.stop()
-        activeUri = null
-        activeTitle = null
+    val groupedSections = remember(discoveredItems.size, focusedSite) {
+        val grouped = discoveredItems.groupBy { it.first }
+        val filtered = if (focusedSite != null && grouped.containsKey(focusedSite)) {
+            grouped.filterKeys { it == focusedSite }
+        } else {
+            grouped
+        }
+        filtered.entries.toList()
+    }
+
+    fun triggerSniff(rawUrl: String) {
+        val normalized = normalizeUrl(rawUrl)
+        if (normalized.isBlank()) return
+        urlInput = normalized
+        activeWebUrl = normalized
+        isSniffing = true
+        statusText = "Sniffing $normalized..."
+
+        scope.launch {
+            val found = withContext(Dispatchers.IO) {
+                runCatching { MediaSniffer.sniff(normalized) }.getOrDefault(emptyList())
+            }
+            val host = shortHostLabel(normalized)
+            var addedCount = 0
+            found.forEach { item ->
+                if (discoveredItems.none { it.second.url == item.url }) {
+                    discoveredItems.add(0, host to item)
+                    addedCount++
+                }
+            }
+            isSniffing = false
+            statusText = if (addedCount > 0) {
+                "Found $addedCount new item(s) on $host"
+            } else {
+                "Loaded $host (${discoveredItems.size} total cached)"
+            }
+        }
+    }
+
+    fun downloadMediaOffline(site: String, media: SniffedMedia) {
+        if (offlineDownloads.containsKey(media.url)) {
+            statusText = "Already saved offline: ${media.title}"
+            return
+        }
+        statusText = "Downloading ${media.title}..."
+        scope.launch {
+            val savedPath = withContext(Dispatchers.IO) {
+                downloadToAppStorage(context, site, media)
+            }
+            if (savedPath != null) {
+                offlineDownloads[media.url] = savedPath
+                statusText = "Saved offline: ${media.title}"
+            } else {
+                statusText = "Download failed for ${media.title}"
+            }
+        }
+    }
+
+    BackHandler(enabled = isPlayerExpanded) {
         isPlayerExpanded = false
     }
 
-    fun sniffSites(sitesToSniff: List<String>, switchToFeeds: Boolean, appendMode: Boolean) {
-        val cleanSites = sitesToSniff.map { normalizeUrl(it) }.filter { it.isNotEmpty() }.distinct()
-        if (cleanSites.isEmpty()) {
-            statusText = "Add at least one website in Settings first."
-            return
-        }
-        if (switchToFeeds) {
-            selectedTab = 1
-        }
-        isSniffing = true
-        statusText = "Sniffing ${cleanSites.size} site(s)..."
-
-        scope.launch {
-            val mapByUrl = if (appendMode) {
-                feedItems.associateBy { it.second.url }.toMutableMap()
-            } else {
-                linkedMapOf()
-            }
-            var errors = 0
-
-            for (site in cleanSites) {
-                try {
-                    val found = withContext(Dispatchers.IO) { sniffer.sniffUrl(site) }
-                    for (media in found) {
-                        mapByUrl[media.url] = site to media
-                    }
-                } catch (_: Exception) {
-                    errors++
-                }
-            }
-
-            val finalList = mapByUrl.values.toList()
-            feedItems = finalList
-            isSniffing = false
-            statusText = if (finalList.isEmpty()) {
-                "No playable streams found across ${cleanSites.size} site(s)."
-            } else {
-                val errNote = if (errors > 0) " ($errors site error(s))" else ""
-                "Feed updated: ${finalList.size} item(s)$errNote"
-            }
-        }
-    }
-
-    fun registerAndSniffSite(rawUrl: String) {
-        val normalized = normalizeUrl(rawUrl)
-        if (normalized.isEmpty()) return
-        val updated = (listOf(normalized) + websites).distinct()
-        websites = updated
-        saveWebsites(context, updated)
-        focusedSite = normalized
-        sniffSites(listOf(normalized), switchToFeeds = true, appendMode = true)
-    }
-
-    fun queueDownload(site: String, media: SniffedMedia) {
-        if (downloads.any { it.url == media.url }) {
-            statusText = "Already in Downloads: ${media.title}"
-            return
-        }
-        val initialEntry = SavedDownloadItem(
-            title = media.title,
-            url = media.url,
-            typeName = media.type.name,
-            sourceSite = site,
-            localPath = null
-        )
-        val updatedList = listOf(initialEntry) + downloads
-        downloads = updatedList
-        saveDownloads(context, updatedList)
-        statusText = "Downloading: ${media.title}..."
-
-        scope.launch {
-            val savedFilePath = withContext(Dispatchers.IO) {
-                try {
-                    val dir = File(context.filesDir, "downloads").apply { mkdirs() }
-                    val safeName = media.title.replace(Regex("[^a-zA-Z0-9._-]"), "_").take(40)
-                    val ext = when (media.type) {
-                        SniffedMedia.MediaType.HLS -> ".m3u8"
-                        SniffedMedia.MediaType.DASH -> ".mpd"
-                        SniffedMedia.MediaType.AUDIO -> ".mp3"
-                        else -> ".mp4"
-                    }
-                    val outFile = File(dir, "${safeName}_${System.currentTimeMillis()}$ext")
-                    val cookieHeader = try {
-                        CookieManager.getInstance().getCookie(media.url)
-                    } catch (_: Exception) {
-                        null
-                    }
-                    val conn = (URL(media.url).openConnection() as HttpURLConnection).apply {
-                        connectTimeout = 8000
-                        readTimeout = 15000
-                        instanceFollowRedirects = true
-                        setRequestProperty("User-Agent", DEFAULT_USER_AGENT)
-                        if (!cookieHeader.isNullOrBlank()) {
-                            setRequestProperty("Cookie", cookieHeader)
-                        }
-                    }
-                    conn.inputStream.use { input ->
-                        FileOutputStream(outFile).use { output ->
-                            val buffer = ByteArray(8192)
-                            var read: Int
-                            while (input.read(buffer).also { read = it } != -1) {
-                                output.write(buffer, 0, read)
-                            }
-                        }
-                    }
-                    outFile.absolutePath
-                } catch (_: Exception) {
-                    null
-                }
-            }
-
-            val finalized = downloads.map {
-                if (it.url == media.url) it.copy(localPath = savedFilePath) else it
-            }
-            downloads = finalized
-            saveDownloads(context, finalized)
-            statusText = if (savedFilePath != null) {
-                "Downloaded offline: ${media.title}"
-            } else {
-                "Saved stream link to Downloads: ${media.title}"
-            }
-        }
-    }
-
-    LaunchedEffect(sharedUrl) {
-        val shared = normalizeUrl(sharedUrl ?: "")
-        if (shared.isNotEmpty()) {
-            registerAndSniffSite(shared)
-        } else if (websites.isNotEmpty() && feedItems.isEmpty()) {
-            sniffSites(websites, switchToFeeds = false, appendMode = false)
-        }
-    }
-
-    val filteredFeed = remember(feedItems, focusedSite) {
-        if (focusedSite == null) feedItems else feedItems.filter { it.first == focusedSite }
-    }
-
-    val groupedFeedSections = remember(filteredFeed) {
-        filteredFeed.groupBy { it.first }.entries.toList()
-    }
-
-    val filteredDownloads = remember(downloads, downloadSearch) {
-        val q = downloadSearch.trim().lowercase()
-        if (q.isEmpty()) {
-            downloads
-        } else {
-            downloads.filter { item ->
-                item.title.lowercase().contains(q) ||
-                    item.url.lowercase().contains(q) ||
-                    item.typeName.lowercase().contains(q) ||
-                    item.sourceSite.lowercase().contains(q)
-            }
-        }
-    }
-
-    val showTopExpandedPlayer = activeUri != null && isPlayerExpanded
-
     Box(modifier = Modifier.fillMaxSize()) {
-        Column(modifier = Modifier.fillMaxSize()) {
-            if (showTopExpandedPlayer) {
-                ExpandedBorderlessPlayer(
-                    title = activeTitle ?: "Stream",
-                    exoPlayer = exoPlayer,
-                    onMinimize = { isPlayerExpanded = false },
-                    onClose = { stopPlayer() }
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-            } else {
-                ScreenHeader(
-                    selectedTab = selectedTab,
-                    focusedSite = focusedSite,
-                    isSniffing = isSniffing,
-                    onClearFocusedSite = { focusedSite = null },
-                    onRefreshFeeds = { sniffSites(websites, switchToFeeds = false, appendMode = false) },
-                    onOpenWebViewer = {
-                        webViewerUrl = focusedSite ?: websites.firstOrNull() ?: "https://www.nasa.gov"
-                    }
-                )
-            }
-
-            when (selectedTab) {
-                0 -> {
-                    DownloadsTabContent(
-                        downloads = filteredDownloads,
-                        searchQuery = downloadSearch,
-                        onSearchChange = { downloadSearch = it },
-                        onPlayItem = { title, target -> playUri(title, target, expandImmediately = false) },
-                        onDeleteItem = { targetUrl ->
-                            val updated = downloads.filterNot { it.url == targetUrl }
-                            downloads = updated
-                            saveDownloads(context, updated)
+        Scaffold(
+            topBar = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
+                            start = 16.dp,
+                            end = 16.dp,
+                            bottom = 8.dp
+                        )
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = urlInput,
+                            onValueChange = { urlInput = it },
+                            modifier = Modifier.weight(1f),
+                            singleLine = true,
+                            placeholder = { Text("Paste site or stream URL") }
+                        )
+                        IconButton(
+                            onClick = { triggerSniff(urlInput) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Search,
+                                contentDescription = "Sniff URL",
+                                tint = MaterialTheme.colorScheme.onPrimary
+                            )
                         }
+                    }
+                }
+            },
+            bottomBar = {
+                NavigationBar {
+                    NavigationBarItem(
+                        selected = selectedTab == 0,
+                        onClick = { selectedTab = 0 },
+                        icon = { Icon(Icons.Rounded.PlayArrow, contentDescription = "Feeds") },
+                        label = { Text("Feeds") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 1,
+                        onClick = { selectedTab = 1 },
+                        icon = { Icon(Icons.Rounded.Search, contentDescription = "Browser") },
+                        label = { Text("Browser") }
+                    )
+                    NavigationBarItem(
+                        selected = selectedTab == 2,
+                        onClick = { selectedTab = 2 },
+                        icon = { Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Offline") },
+                        label = { Text("Offline (${offlineDownloads.size})") }
                     )
                 }
-
-                1 -> {
-                    FeedsTabContent(
+            }
+        ) { innerPadding ->
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding)
+            ) {
+                when (selectedTab) {
+                    0 -> FeedsTabContent(
                         statusText = statusText,
                         isSniffing = isSniffing,
-                        groupedSections = groupedFeedSections,
+                        groupedSections = groupedSections,
                         focusedSite = focusedSite,
                         onToggleSiteFocus = { site ->
                             focusedSite = if (focusedSite == site) null else site
                         },
                         onPlayMedia = { media ->
-                            playUri(media.title, media.url, expandImmediately = false)
+                            activeMedia = media
+                            isPlayerExpanded = false
                         },
                         onDownloadMedia = { site, media ->
-                            queueDownload(site, media)
+                            downloadMediaOffline(site, media)
                         }
                     )
-                }
 
-                else -> {
-                    SettingsTabContent(
-                        websites = websites,
-                        newSiteInput = newSiteInput,
-                        isSniffing = isSniffing,
-                        onNewSiteInputChange = { newSiteInput = it },
-                        onAddSite = {
-                            val normalized = normalizeUrl(newSiteInput)
-                            if (normalized.isNotEmpty() && !websites.contains(normalized)) {
-                                val updated = websites + normalized
-                                websites = updated
-                                saveWebsites(context, updated)
-                                newSiteInput = ""
-                                sniffSites(listOf(normalized), switchToFeeds = false, appendMode = true)
+                    1 -> PersistentSiteWebViewer(
+                        targetUrl = activeWebUrl ?: "https://example.com",
+                        onMediaIntercepted = { mediaUrl ->
+                            val host = shortHostLabel(activeWebUrl ?: mediaUrl)
+                            if (discoveredItems.none { it.second.url == mediaUrl }) {
+                                val detected = SniffedMedia(
+                                    title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
+                                    url = mediaUrl,
+                                    type = SniffedMedia.MediaType.VIDEO,
+                                    sourceTag = "WebView Sniff"
+                                )
+                                discoveredItems.add(0, host to detected)
+                                statusText = "Captured stream from $host"
                             }
-                        },
-                        onSniffAll = { sniffSites(websites, switchToFeeds = true, appendMode = false) },
-                        onOpenWebViewer = { site -> webViewerUrl = site },
-                        onSelectSiteFeed = { site ->
-                            focusedSite = site
-                            selectedTab = 1
-                        },
-                        onDeleteSite = { site ->
-                            val updated = websites.filterNot { it == site }
-                            websites = updated
-                            saveWebsites(context, updated)
-                            if (focusedSite == site) focusedSite = null
+                        }
+                    )
+
+                    2 -> OfflineDownloadsTab(
+                        discoveredItems = discoveredItems,
+                        offlineDownloads = offlineDownloads,
+                        onPlayMedia = { media ->
+                            activeMedia = media
+                            isPlayerExpanded = false
                         }
                     )
                 }
             }
         }
 
-        if (activeUri != null && !isPlayerExpanded) {
+        val currentMedia = activeMedia
+        if (currentMedia != null && !isPlayerExpanded) {
             MovableMiniVideoWindow(
                 exoPlayer = exoPlayer,
+                media = currentMedia,
                 onExpand = { isPlayerExpanded = true },
-                onClose = { stopPlayer() },
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .navigationBarsPadding()
-            )
-        }
-
-        FloatingNavIsland(
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .navigationBarsPadding()
-                .padding(bottom = 10.dp)
-        )
-
-        val currentWebUrl = webViewerUrl
-        if (currentWebUrl != null) {
-            PersistentSiteWebViewer(
-                initialUrl = currentWebUrl,
-                onClose = { webViewerUrl = null },
-                onSniffPageUrl = { pageUrl ->
-                    webViewerUrl = null
-                    registerAndSniffSite(pageUrl)
+                onClose = {
+                    exoPlayer.stop()
+                    activeMedia = null
                 }
             )
         }
-    }
-}
 
-@Composable
-private fun ExpandedBorderlessPlayer(
-    title: String,
-    exoPlayer: ExoPlayer,
-    onMinimize: () -> Unit,
-    onClose: () -> Unit
-) {
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(276.dp)
-            .background(Color.Black)
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        if (currentMedia != null && isPlayerExpanded) {
+            ExpandedBorderlessPlayer(
+                exoPlayer = exoPlayer,
+                media = currentMedia,
+                onCollapse = { isPlayerExpanded = false },
+                onClose = {
+                    exoPlayer.stop()
+                    activeMedia = null
+                    isPlayerExpanded = false
                 }
-            },
-            update = { view ->
-                view.player = exoPlayer
-            },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .align(Alignment.TopCenter)
-                .background(
-                    Brush.verticalGradient(
-                        colors = listOf(Color(0xA6000000), Color.Transparent)
-                    )
-                )
-                .padding(horizontal = 12.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = title,
-                style = MaterialTheme.typography.labelLarge,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.weight(1f)
             )
-            IconButton(
-                onClick = onMinimize,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Minimize Player",
-                    tint = Color.White
-                )
-            }
-            IconButton(
-                onClick = onClose,
-                modifier = Modifier.size(34.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = "Close Player",
-                    tint = Color.White
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun ScreenHeader(
-    selectedTab: Int,
-    focusedSite: String?,
-    isSniffing: Boolean,
-    onClearFocusedSite: () -> Unit,
-    onRefreshFeeds: () -> Unit,
-    onOpenWebViewer: () -> Unit
-) {
-    val sectionTitle = when (selectedTab) {
-        0 -> "Downloads"
-        1 -> if (focusedSite != null) "Feed • ${shortHostLabel(focusedSite)}" else "Feeds"
-        else -> "Settings"
-    }
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .statusBarsPadding()
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(
-            text = sectionTitle,
-            style = MaterialTheme.typography.headlineSmall,
-            fontWeight = FontWeight.Bold,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f)
-        )
-        if (selectedTab == 1) {
-            if (focusedSite != null) {
-                OutlinedButton(
-                    onClick = onClearFocusedSite,
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                    modifier = Modifier.padding(end = 4.dp)
-                ) {
-                    Text("All Sites", style = MaterialTheme.typography.labelMedium)
-                }
-            }
-            IconButton(onClick = onOpenWebViewer) {
-                Icon(
-                    imageVector = Icons.Rounded.Search,
-                    contentDescription = "Open WebViewer",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-            IconButton(
-                onClick = onRefreshFeeds,
-                enabled = !isSniffing
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.Refresh,
-                    contentDescription = "Refresh Feeds",
-                    tint = MaterialTheme.colorScheme.primary
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun DownloadsTabContent(
-    downloads: List<SavedDownloadItem>,
-    searchQuery: String,
-    onSearchChange: (String) -> Unit,
-    onPlayItem: (String, String) -> Unit,
-    onDeleteItem: (String) -> Unit
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp)
-    ) {
-        OutlinedTextField(
-            value = searchQuery,
-            onValueChange = onSearchChange,
-            modifier = Modifier.fillMaxWidth(),
-            label = { Text("Search downloads") },
-            singleLine = true
-        )
-        Spacer(modifier = Modifier.height(8.dp))
-
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 196.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            if (downloads.isEmpty()) {
-                item {
-                    Text(
-                        text = "No downloads yet. Tap the download icon on any item in Feeds.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f),
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                }
-            } else {
-                items(downloads, key = { it.url }) { item ->
-                    val localFile = item.localPath?.let { File(it) }
-                    val playbackTarget = if (localFile != null && localFile.exists()) {
-                        localFile.absolutePath
-                    } else {
-                        item.url
-                    }
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { onPlayItem(item.title, playbackTarget) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        MediaThumbnailBox(
-                            mediaUrl = playbackTarget,
-                            typeLabel = item.typeName,
-                            modifier = Modifier.size(width = 88.dp, height = 56.dp)
-                        )
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = item.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 2,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Spacer(modifier = Modifier.height(2.dp))
-                            Text(
-                                text = if (item.localPath != null) "Offline file ready" else "Stream saved",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        IconButton(onClick = { onDeleteItem(item.url) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Remove Download"
-                            )
-                        }
-                    }
-                }
-            }
         }
     }
 }
@@ -880,7 +401,7 @@ private fun DownloadsTabContent(
 private fun FeedsTabContent(
     statusText: String,
     isSniffing: Boolean,
-    groupedSections: List>>>,
+    groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>>,
     focusedSite: String?,
     onToggleSiteFocus: (String) -> Unit,
     onPlayMedia: (SniffedMedia) -> Unit,
@@ -918,7 +439,10 @@ private fun FeedsTabContent(
             contentPadding = PaddingValues(bottom = 204.dp),
             verticalArrangement = Arrangement.spacedBy(20.dp)
         ) {
-            items(groupedSections, key = { it.key }) { (site, siteItems) ->
+            items(groupedSections, key = { it.key }) { entry ->
+                val site = entry.key
+                val siteItems = entry.value
+
                 Column(modifier = Modifier.fillMaxWidth()) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -934,7 +458,7 @@ private fun FeedsTabContent(
                                 overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "${siteItems.size} item(s) • $site",
+                                text = "${siteItems.size} item(s) - $site",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
                                 maxLines = 1,
@@ -971,7 +495,8 @@ private fun FeedsTabContent(
                         horizontalArrangement = Arrangement.spacedBy(12.dp),
                         contentPadding = PaddingValues(end = 6.dp)
                     ) {
-                        items(siteItems, key = { it.second.url }) { (_, media) ->
+                        items(siteItems, key = { it.second.url }) { pair ->
+                            val media = pair.second
                             Column(
                                 modifier = Modifier
                                     .width(196.dp)
@@ -1026,131 +551,60 @@ private fun FeedsTabContent(
 }
 
 @Composable
-private fun SettingsTabContent(
-    websites: List<String>,
-    newSiteInput: String,
-    isSniffing: Boolean,
-    onNewSiteInputChange: (String) -> Unit,
-    onAddSite: () -> Unit,
-    onSniffAll: () -> Unit,
-    onOpenWebViewer: (String) -> Unit,
-    onSelectSiteFeed: (String) -> Unit,
-    onDeleteSite: (String) -> Unit
+private fun OfflineDownloadsTab(
+    discoveredItems: List<Pair<String, SniffedMedia>>,
+    offlineDownloads: Map<String, String>,
+    onPlayMedia: (SniffedMedia) -> Unit
 ) {
-    Column(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp)
-    ) {
-        Card(
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Text(
-                    text = "Website Feed Menu",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold
-                )
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "Add URLs or open the built-in WebViewer to log in / clear captchas.",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.75f)
-                )
-                Spacer(modifier = Modifier.height(10.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedTextField(
-                        value = newSiteInput,
-                        onValueChange = onNewSiteInputChange,
-                        modifier = Modifier.weight(1f),
-                        label = { Text("https://example.com") },
-                        singleLine = true
-                    )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    Button(
-                        onClick = onAddSite,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        )
-                    ) {
-                        Icon(imageVector = Icons.Rounded.Add, contentDescription = null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Add")
-                    }
-                }
+    val savedMedia = remember(discoveredItems.size, offlineDownloads.size) {
+        discoveredItems.map { it.second }.filter { offlineDownloads.containsKey(it.url) }.distinctBy { it.url }
+    }
 
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Button(
-                        onClick = onSniffAll,
-                        modifier = Modifier.weight(1f),
-                        enabled = !isSniffing && websites.isNotEmpty()
-                    ) {
-                        Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isSniffing) "Sniffing..." else "Sniff All")
-                    }
-                    OutlinedButton(
-                        onClick = { onOpenWebViewer(websites.firstOrNull() ?: "https://www.nasa.gov") }
-                    ) {
-                        Icon(imageVector = Icons.Rounded.Search, contentDescription = null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("WebViewer")
-                    }
-                }
-            }
+    if (savedMedia.isEmpty()) {
+        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+            Text(
+                text = "No offline media saved yet",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+            )
         }
-
-        Spacer(modifier = Modifier.height(10.dp))
-
+    } else {
         LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 196.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp),
+            contentPadding = PaddingValues(vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            items(websites, key = { it }) { site ->
-                Card(
+            items(savedMedia, key = { it.url }) { media ->
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clickable { onSelectSiteFeed(site) },
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable { onPlayMedia(media) }
+                        .padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play Offline",
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = site,
-                            style = MaterialTheme.typography.bodyMedium,
+                            text = media.title,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            overflow = TextOverflow.Ellipsis
                         )
-                        IconButton(onClick = { onOpenWebViewer(site) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Login / View Site in WebViewer",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        IconButton(onClick = { onDeleteSite(site) }) {
-                            Icon(
-                                imageVector = Icons.Rounded.Delete,
-                                contentDescription = "Delete Site"
-                            )
-                        }
+                        Text(
+                            text = "Saved locally",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                        )
                     }
                 }
             }
@@ -1158,31 +612,123 @@ private fun SettingsTabContent(
     }
 }
 
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun PersistentSiteWebViewer(
+    targetUrl: String,
+    onMediaIntercepted: (String) -> Unit
+) {
+    val context = LocalContext.current
+    val webView = remember {
+        WebView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT
+            )
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(true)
+            cookieManager.setAcceptThirdPartyCookies(this, true)
+
+            settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                mediaPlaybackRequiresUserGesture = false
+                userAgentString = DESKTOP_USER_AGENT
+                cacheMode = WebSettings.LOAD_DEFAULT
+                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            }
+
+            webChromeClient = WebChromeClient()
+            webViewClient = object : WebViewClient() {
+                override fun onLoadResource(view: WebView?, url: String?) {
+                    super.onLoadResource(view, url)
+                    if (url != null && isDirectMediaResource(url)) {
+                        onMediaIntercepted(url)
+                    }
+                }
+
+                override fun shouldOverrideUrlLoading(
+                    view: WebView?,
+                    request: WebResourceRequest?
+                ): Boolean {
+                    return false
+                }
+            }
+        }
+    }
+
+    LaunchedEffect(targetUrl) {
+        if (targetUrl.isNotBlank() && webView.url != targetUrl) {
+            webView.loadUrl(targetUrl)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            webView.stopLoading()
+            webView.destroy()
+        }
+    }
+
+    Box(modifier = Modifier.fillMaxSize()) {
+        AndroidView(
+            factory = { webView },
+            modifier = Modifier.fillMaxSize()
+        )
+        IconButton(
+            onClick = { webView.reload() },
+            modifier = Modifier
+                .align(Alignment.BottomEnd)
+                .padding(16.dp)
+                .background(MaterialTheme.colorScheme.surfaceVariant, CircleShape)
+        ) {
+            Icon(Icons.Rounded.Refresh, contentDescription = "Reload Page")
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
 @Composable
 private fun MovableMiniVideoWindow(
     exoPlayer: ExoPlayer,
+    media: SniffedMedia,
     onExpand: () -> Unit,
-    onClose: () -> Unit,
-    modifier: Modifier = Modifier
+    onClose: () -> Unit
 ) {
-    var offsetX by remember { mutableFloatStateOf(0f) }
-    var offsetY by remember { mutableFloatStateOf(-130f) }
+    val configuration = LocalConfiguration.current
+    val density = LocalDensity.current
+
+    val miniWidthDp = 220.dp
+    val miniHeightDp = 124.dp
+
+    val screenWidthPx = with(density) { configuration.screenWidthDp.dp.toPx() }
+    val screenHeightPx = with(density) { configuration.screenHeightDp.dp.toPx() }
+    val miniWidthPx = with(density) { miniWidthDp.toPx() }
+    val miniHeightPx = with(density) { miniHeightDp.toPx() }
+    val marginPx = with(density) { 12.dp.toPx() }
+    val bottomSafePx = with(density) { 96.dp.toPx() }
+
+    var offsetX by remember {
+        mutableFloatStateOf((screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx))
+    }
+    var offsetY by remember {
+        mutableFloatStateOf((screenHeightPx - miniHeightPx - bottomSafePx).coerceAtLeast(marginPx))
+    }
 
     Box(
-        modifier = modifier
+        modifier = Modifier
             .offset { IntOffset(offsetX.roundToInt(), offsetY.roundToInt()) }
-            .size(width = 188.dp, height = 112.dp)
+            .size(width = miniWidthDp, height = miniHeightDp)
             .clip(RoundedCornerShape(16.dp))
             .background(Color.Black)
             .pointerInput(Unit) {
                 detectDragGestures { change, dragAmount ->
                     change.consume()
-                    offsetX += dragAmount.x
-                    offsetY += dragAmount.y
+                    val maxX = (screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx)
+                    val maxY = (screenHeightPx - miniHeightPx - bottomSafePx).coerceAtLeast(marginPx)
+                    offsetX = (offsetX + dragAmount.x).coerceIn(marginPx, maxX)
+                    offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxY)
                 }
-            }
-            .pointerInput(Unit) {
-                detectTapGestures(onTap = { onExpand() })
             }
     ) {
         AndroidView(
@@ -1193,147 +739,149 @@ private fun MovableMiniVideoWindow(
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
             },
-            update = { view ->
-                view.player = exoPlayer
+            modifier = Modifier
+                .fillMaxSize()
+                .clickable { onExpand() }
+        )
+
+        Row(
+            modifier = Modifier
+                .align(Alignment.TopEnd)
+                .padding(4.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            IconButton(
+                onClick = onExpand,
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowUp,
+                    contentDescription = "Expand Player",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .size(28.dp)
+                    .background(Color.Black.copy(alpha = 0.65f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close Mini Player",
+                    tint = Color.White,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+
+        Text(
+            text = media.title,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Color.Black.copy(alpha = 0.55f))
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        )
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun ExpandedBorderlessPlayer(
+    exoPlayer: ExoPlayer,
+    media: SniffedMedia,
+    onCollapse: () -> Unit,
+    onClose: () -> Unit
+) {
+    val context = LocalContext.current
+
+    DisposableEffect(Unit) {
+        val window = (context as? ComponentActivity)?.window
+        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+        }
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+    ) {
+        AndroidView(
+            factory = { ctx ->
+                PlayerView(ctx).apply {
+                    player = exoPlayer
+                    useController = true
+                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                    layoutParams = ViewGroup.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                }
             },
             modifier = Modifier.fillMaxSize()
         )
 
-        Box(
+        Row(
             modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(6.dp)
-                .size(26.dp)
-                .clip(CircleShape)
-                .background(Color(0x99000000))
-                .clickable { onClose() },
-            contentAlignment = Alignment.Center
+                .align(Alignment.TopStart)
+                .fillMaxWidth()
+                .padding(
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
+                    start = 12.dp,
+                    end = 12.dp
+                ),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Close Player",
-                tint = Color.White,
-                modifier = Modifier.size(16.dp)
-            )
-        }
-    }
-}
-
-@SuppressLint("SetJavaScriptEnabled")
-@Composable
-private fun PersistentSiteWebViewer(
-    initialUrl: String,
-    onClose: () -> Unit,
-    onSniffPageUrl: (String) -> Unit
-) {
-    var addressInput by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var currentLoadedUrl by remember(initialUrl) { mutableStateOf(initialUrl) }
-    var webViewRef by remember { mutableStateOf<WebView?>(null) }
-
-    Surface(
-        modifier = Modifier.fillMaxSize(),
-        color = MaterialTheme.colorScheme.background
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .statusBarsPadding()
-                .navigationBarsPadding()
-                .padding(12.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically
+            IconButton(
+                onClick = onCollapse,
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
             ) {
-                OutlinedTextField(
-                    value = addressInput,
-                    onValueChange = { addressInput = it },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("Site URL (log in / captcha)") },
-                    singleLine = true
+                Icon(
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                    contentDescription = "Minimize Player",
+                    tint = Color.White
                 )
-                Spacer(modifier = Modifier.width(6.dp))
-                IconButton(
-                    onClick = {
-                        val target = normalizeUrl(addressInput)
-                        if (target.isNotEmpty()) {
-                            currentLoadedUrl = target
-                            webViewRef?.loadUrl(target)
-                        }
-                    }
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Search,
-                        contentDescription = "Go to URL",
-                        tint = MaterialTheme.colorScheme.primary
-                    )
-                }
-                IconButton(onClick = onClose) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close WebViewer"
-                    )
-                }
             }
 
-            Spacer(modifier = Modifier.height(8.dp))
-
-            Box(
+            Text(
+                text = media.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 modifier = Modifier
                     .weight(1f)
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surface)
-            ) {
-                AndroidView(
-                    factory = { ctx ->
-                        WebView(ctx).apply {
-                            settings.javaScriptEnabled = true
-                            settings.domStorageEnabled = true
-                            settings.userAgentString = DEFAULT_USER_AGENT
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
-                            cookieManager.setAcceptThirdPartyCookies(this, true)
-                            webChromeClient = WebChromeClient()
-                            webViewClient = object : WebViewClient() {
-                                override fun onPageFinished(view: WebView?, url: String?) {
-                                    super.onPageFinished(view, url)
-                                    val loaded = url.orEmpty()
-                                    if (loaded.isNotEmpty()) {
-                                        currentLoadedUrl = loaded
-                                        addressInput = loaded
-                                    }
-                                    cookieManager.flush()
-                                }
-                            }
-                            loadUrl(initialUrl)
-                            webViewRef = this
-                        }
-                    },
-                    onRelease = { view ->
-                        CookieManager.getInstance().flush()
-                        view.stopLoading()
-                        view.destroy()
-                    },
-                    modifier = Modifier.fillMaxSize()
-                )
-            }
+                    .padding(horizontal = 12.dp)
+            )
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Button(
-                onClick = {
-                    val urlToSniff = webViewRef?.url ?: currentLoadedUrl
-                    CookieManager.getInstance().flush()
-                    onSniffPageUrl(urlToSniff)
-                },
-                modifier = Modifier.fillMaxWidth(),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                )
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier
+                    .size(40.dp)
+                    .background(Color.Black.copy(alpha = 0.55f), CircleShape)
             ) {
-                Text("Use & Sniff Current Page")
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close Player",
+                    tint = Color.White
+                )
             }
         }
     }
@@ -1345,27 +893,31 @@ private fun MediaThumbnailBox(
     typeLabel: String,
     modifier: Modifier = Modifier
 ) {
-    var bitmap by remember(mediaUrl) { mutableStateOf<Bitmap?>(null) }
-
-    LaunchedEffect(mediaUrl) {
-        bitmap = withContext(Dispatchers.IO) { tryFetchMediaBitmap(mediaUrl) }
+    val thumbnail by produceState<Bitmap?>(initialValue = null, mediaUrl) {
+        value = withContext(Dispatchers.IO) {
+            runCatching {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(mediaUrl, HashMap())
+                    retriever.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                } finally {
+                    retriever.release()
+                }
+            }.getOrNull()
+        }
     }
 
     Box(
         modifier = modifier
             .clip(RoundedCornerShape(12.dp))
-            .background(
-                Brush.linearGradient(
-                    colors = listOf(Color(0xFF2B2219), Color(0xFF17130F))
-                )
-            ),
+            .background(MaterialTheme.colorScheme.surfaceVariant),
         contentAlignment = Alignment.Center
     ) {
-        val bmp = bitmap
+        val bmp = thumbnail
         if (bmp != null) {
             Image(
                 bitmap = bmp.asImageBitmap(),
-                contentDescription = typeLabel,
+                contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.fillMaxSize()
             )
@@ -1373,103 +925,77 @@ private fun MediaThumbnailBox(
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                tint = Color(0xFFE5A93C).copy(alpha = 0.85f),
-                modifier = Modifier.size(28.dp)
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(32.dp)
             )
         }
 
-        Box(
+        Text(
+            text = typeLabel,
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White,
             modifier = Modifier
-                .align(Alignment.TopStart)
+                .align(Alignment.BottomEnd)
                 .padding(6.dp)
-                .clip(CircleShape)
-                .background(Color(0xB814110E))
-                .padding(horizontal = 8.dp, vertical = 2.dp)
-        ) {
-            Text(
-                text = typeLabel,
-                style = MaterialTheme.typography.labelSmall,
-                color = Color(0xFFE5A93C),
-                fontWeight = FontWeight.Bold
-            )
-        }
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color.Black.copy(alpha = 0.7f))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+        )
     }
 }
 
-@Composable
-private fun FloatingNavIsland(
-    selectedTab: Int,
-    onSelectTab: (Int) -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        modifier = modifier,
-        shape = RoundedCornerShape(36.dp),
-        color = Color(0xFF2B2219).copy(alpha = 0.96f),
-        border = BorderStroke(1.dp, Color(0xFF4F4031)),
-        shadowElevation = 10.dp
-    ) {
-        Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            NavIslandSlot(
-                selected = selectedTab == 0,
-                onClick = { onSelectTab(0) }
-            ) { tint ->
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Downloads",
-                    tint = tint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            NavIslandSlot(
-                selected = selectedTab == 1,
-                onClick = { onSelectTab(1) }
-            ) { tint ->
-                Icon(
-                    imageVector = Icons.Rounded.List,
-                    contentDescription = "Feeds",
-                    tint = tint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-
-            NavIslandSlot(
-                selected = selectedTab == 2,
-                onClick = { onSelectTab(2) }
-            ) { tint ->
-                Icon(
-                    imageVector = Icons.Rounded.Settings,
-                    contentDescription = "Settings",
-                    tint = tint,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-        }
+private fun normalizeUrl(raw: String): String {
+    val trimmed = raw.trim()
+    if (trimmed.isEmpty()) return ""
+    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
+        trimmed
+    } else {
+        "https://$trimmed"
     }
 }
 
-@Composable
-private fun NavIslandSlot(
-    selected: Boolean,
-    onClick: () -> Unit,
-    icon: @Composable (Color) -> Unit
-) {
-    val bgColor = if (selected) Color(0xFFE5A93C) else Color.Transparent
-    val iconTint = if (selected) Color(0xFF1A1205) else Color(0xFFE6DDD2)
+private fun shortHostLabel(urlOrHost: String): String {
+    return runCatching {
+        val withScheme = if (urlOrHost.startsWith("http")) urlOrHost else "https://$urlOrHost"
+        Uri.parse(withScheme).host?.removePrefix("www.") ?: urlOrHost
+    }.getOrDefault(urlOrHost)
+}
 
-    Box(
-        modifier = Modifier
-            .size(46.dp)
-            .clip(CircleShape)
-            .background(bgColor)
-            .clickable(onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        icon(iconTint)
-    }
+private fun isDirectMediaResource(url: String): Boolean {
+    val clean = url.substringBefore('?').lowercase()
+    return clean.endsWith(".mp4") ||
+        clean.endsWith(".m3u8") ||
+        clean.endsWith(".mpd") ||
+        clean.endsWith(".webm") ||
+        clean.endsWith(".mp3") ||
+        clean.endsWith(".aac")
+}
+
+private fun downloadToAppStorage(context: Context, site: String, media: SniffedMedia): String? {
+    return runCatching {
+        val client = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(30, TimeUnit.SECONDS)
+            .build()
+        val request = Request.Builder()
+            .url(media.url)
+            .header("User-Agent", DESKTOP_USER_AGENT)
+            .build()
+
+        client.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) return null
+            val body = response.body ?: return null
+            val safeName = media.title.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
+            val ext = media.url.substringBefore('?').substringAfterLast('.', "mp4").take(5)
+            val outDir = File(context.getExternalFilesDir(Environment.DIRECTORY_MOVIES), shortHostLabel(site))
+            if (!outDir.exists()) outDir.mkdirs()
+            val outFile = File(outDir, "${safeName}_${System.currentTimeMillis()}.$ext")
+            body.byteStream().use { input ->
+                FileOutputStream(outFile).use { output ->
+                    input.copyTo(output)
+                }
+            }
+            outFile.absolutePath
+        }
+    }.getOrNull()
 }
