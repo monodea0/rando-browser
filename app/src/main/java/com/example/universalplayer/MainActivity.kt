@@ -689,7 +689,8 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                             ) {
                                 Icon(imageVector = Icons.Rounded.PlayArrow, contentDescription = null)
                                 Spacer(modifier = Modifier.width(6.dp))
-                                Text(if (isSniffing) "Sniffing Feeds..." : "Sniff All Websites Into Feed")
+                                Text(if (isSniffing) "Sniffing Feeds..." else "Sniff All Websites Into Feed")
+
                             }
                         }
                     }
