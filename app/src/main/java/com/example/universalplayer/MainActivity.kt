@@ -45,9 +45,9 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
@@ -777,7 +777,7 @@ private fun ScreenHeader(
                 onClick = onOpenWebViewer
             ) {
                 Icon(
-                    imageVector = Icons.Rounded.Public,
+                    imageVector = Icons.Rounded.Language,
                     contentDescription = "Open WebViewer",
                     tint = MaterialTheme.colorScheme.primary
                 )
@@ -1108,7 +1108,7 @@ private fun SettingsTabContent(
                     OutlinedButton(
                         onClick = { onOpenWebViewer(websites.firstOrNull() ?: "https://www.nasa.gov") }
                     ) {
-                        Icon(imageVector = Icons.Rounded.Public, contentDescription = null)
+                        Icon(imageVector = Icons.Rounded.Language, contentDescription = null)
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("WebViewer")
                     }
@@ -1145,7 +1145,7 @@ private fun SettingsTabContent(
                         )
                         IconButton(onClick = { onOpenWebViewer(site) }) {
                             Icon(
-                                imageVector = Icons.Rounded.Public,
+                                imageVector = Icons.Rounded.Language,
                                 contentDescription = "Login / View Site in WebViewer",
                                 tint = MaterialTheme.colorScheme.primary
                             )
