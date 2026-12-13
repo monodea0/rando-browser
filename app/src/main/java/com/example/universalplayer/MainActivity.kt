@@ -27,11 +27,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.Download
-import androidx.compose.material.icons.rounded.DynamicFeed
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -487,7 +487,12 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                             }
                         } else {
                             items(filteredDownloads, key = { it.url }) { item ->
-                                val playbackTarget = item.localPath?.let { File(it).takeIf { f -> f.exists() }?.absolutePath } ?: item.url
+                                val localFile = item.localPath?.let { File(it) }
+                                val playbackTarget = if (localFile != null && localFile.exists()) {
+                                    localFile.absolutePath
+                                } else {
+                                    item.url
+                                }
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -611,7 +616,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     IconButton(onClick = { queueDownload(site, media) }) {
                                         Icon(
-                                            imageVector = Icons.Rounded.Download,
+                                            imageVector = Icons.Rounded.ArrowDownward,
                                             contentDescription = "Download Item",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
@@ -770,7 +775,7 @@ private fun FloatingNavIsland(
                 contentDescription = "Downloads"
             ) { tint ->
                 Icon(
-                    imageVector = Icons.Rounded.Download,
+                    imageVector = Icons.Rounded.ArrowDownward,
                     contentDescription = "Downloads",
                     tint = tint,
                     modifier = Modifier.size(22.dp)
@@ -783,7 +788,7 @@ private fun FloatingNavIsland(
                 contentDescription = "Feeds"
             ) { tint ->
                 Icon(
-                    imageVector = Icons.Rounded.DynamicFeed,
+                    imageVector = Icons.Rounded.RssFeed,
                     contentDescription = "Feeds",
                     tint = tint,
                     modifier = Modifier.size(22.dp)
