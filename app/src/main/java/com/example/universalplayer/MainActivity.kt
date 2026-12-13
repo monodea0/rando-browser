@@ -487,12 +487,12 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                             }
                         } else {
                             items(filteredDownloads, key = { it.url }) { item ->
-                                val localFile = item.localPath?.let { File(it) }
-                                val playbackTarget = if (localFile != null && localFile.exists()) {
-                                    localFile.absolutePath
-                                } else {
-                                    item.url
-                                }
+    val localFile = item.localPath?.let { path -> File(path) }
+    val playbackTarget = if (localFile != null && localFile.exists()) {
+        localFile.absolutePath
+    } else {
+        item.url
+    }
                                 Card(
                                     modifier = Modifier
                                         .fillMaxWidth()
