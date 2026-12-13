@@ -765,16 +765,18 @@ private fun YouTubeNormalWatchScreen(
     onGoToSource: () -> Unit,
     onSelectRecommendation: (String, SniffedMedia) -> Unit
 ) {
+    val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianCanvas)
     ) {
-        // Edge-to-edge video player extending all the way into the status bar
+        // Consistent-size video box extending up to the status bar with natural aspect-ratio fit
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(16f / 9f)
+                .height(statusTopPadding + 228.dp)
                 .background(Color.Black)
         ) {
             AndroidView(
@@ -789,42 +791,42 @@ private fun YouTubeNormalWatchScreen(
                         )
                     }
                 },
-                modifier = Modifier.fillMaxSize()
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = statusTopPadding)
             )
 
-            // Minimize chevron top-left (below status bar)
+            // Minimize chevron top-left (clear of status bar & bottom controls)
             IconButton(
                 onClick = onMinimize,
                 modifier = Modifier
                     .align(Alignment.TopStart)
-                    .padding(
-                        top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 4.dp,
-                        start = 8.dp
-                    )
-                    .size(36.dp)
+                    .padding(top = statusTopPadding + 4.dp, start = 8.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "Minimize",
-                    tint = WarmIvory
+                    tint = WarmIvory,
+                    modifier = Modifier.size(20.dp)
                 )
             }
 
-            // Fullscreen toggle bottom-right
+            // Fullscreen maximize top-right (zero overlap with PlayerView's bottom settings gear)
             IconButton(
                 onClick = onEnterFullscreen,
                 modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .padding(end = 10.dp, bottom = 10.dp)
-                    .size(36.dp)
+                    .align(Alignment.TopEnd)
+                    .padding(top = statusTopPadding + 4.dp, end = 8.dp)
+                    .size(34.dp)
                     .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.52f))
+                    .background(Color.Black.copy(alpha = 0.45f))
             ) {
                 FullscreenCornerIcon(
                     tint = WarmIvory,
-                    modifier = Modifier.size(18.dp)
+                    modifier = Modifier.size(16.dp)
                 )
             }
         }
