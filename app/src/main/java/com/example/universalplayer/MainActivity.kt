@@ -22,6 +22,7 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.layout.Arrangement
@@ -48,11 +49,14 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -61,7 +65,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -112,27 +115,29 @@ import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
-private val WikiBgDark = Color(0xFF120F0C)
-private val WikiSurfaceWarm = Color(0xFF1E1915)
-private val WikiIslandWarm = Color(0xFF241E19)
-private val WikiGoldAccent = Color(0xFFD9A657)
-private val WikiGoldPillBg = Color(0xFF473620)
-private val WikiTextPrimary = Color(0xFFF3ECE2)
-private val WikiTextMuted = Color(0xFFB8ACA0)
+private val ObsidianCanvas = Color(0xFF0B0906)
+private val EspressoCard = Color(0xFF18130B)
+private val EspressoChip = Color(0xFF231C11)
+private val IslandShell = Color(0xFF1E1914)
+private val IslandBorder = Color(0xFF2E261E)
+private val AmberGold = Color(0xFFD9A33A)
+private val AmberGoldDeep = Color(0xFF8C6214)
+private val WarmIvory = Color(0xFFF6F1E7)
+private val WarmMuted = Color(0xFFA89F91)
 
-private val WikiDarkColorScheme = darkColorScheme(
-    primary = WikiGoldAccent,
-    onPrimary = Color(0xFF1A1207),
-    primaryContainer = WikiGoldPillBg,
-    onPrimaryContainer = WikiGoldAccent,
-    secondary = WikiGoldAccent,
-    onSecondary = Color(0xFF1A1207),
-    background = WikiBgDark,
-    onBackground = WikiTextPrimary,
-    surface = WikiBgDark,
-    onSurface = WikiTextPrimary,
-    surfaceVariant = WikiSurfaceWarm,
-    onSurfaceVariant = WikiTextMuted
+private val SignatureDarkColorScheme = darkColorScheme(
+    primary = AmberGold,
+    onPrimary = Color(0xFF140E04),
+    primaryContainer = AmberGoldDeep,
+    onPrimaryContainer = WarmIvory,
+    secondary = AmberGold,
+    onSecondary = Color(0xFF140E04),
+    background = ObsidianCanvas,
+    onBackground = WarmIvory,
+    surface = ObsidianCanvas,
+    onSurface = WarmIvory,
+    surfaceVariant = EspressoCard,
+    onSurfaceVariant = WarmMuted
 )
 
 enum class MediaKind {
@@ -145,7 +150,13 @@ data class SniffedMedia(
     val title: String,
     val url: String,
     val type: MediaKind = MediaKind.VIDEO,
-    val sourceTag: String = "Sniffed"
+    val sourceTag: String = "Direct URL"
+)
+
+data class StoredSourceProfile(
+    val url: String,
+    val cookies: String,
+    val userAgent: String = DESKTOP_USER_AGENT
 )
 
 class MainActivity : ComponentActivity() {
@@ -161,10 +172,10 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
 
         setContent {
-            MaterialTheme(colorScheme = WikiDarkColorScheme) {
+            MaterialTheme(colorScheme = SignatureDarkColorScheme) {
                 Surface(
                     modifier = Modifier.fillMaxSize(),
-                    color = MaterialTheme.colorScheme.background
+                    color = ObsidianCanvas
                 ) {
                     UniversalPlayerApp()
                 }
@@ -181,6 +192,7 @@ private const val DESKTOP_USER_AGENT =
 fun UniversalPlayerApp() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
+    val prefs = remember { context.getSharedPreferences("universal_player_vault", Context.MODE_PRIVATE) }
 
     var selectedTab by remember { mutableIntStateOf(0) }
     var urlInput by remember { mutableStateOf("") }
@@ -188,9 +200,13 @@ fun UniversalPlayerApp() {
     var focusedSite by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf("Ready to sniff or browse") }
     var isSniffing by remember { mutableStateOf(false) }
+    var autoSaveCookies onSaveCookiesState by remember {
+        mutableStateOf(prefs.getBoolean("auto_save_cookies", true))
+    }
 
     val discoveredItems = remember { mutableStateListOf<Pair<String, SniffedMedia>>() }
     val offlineDownloads = remember { mutableStateMapOf<String, String>() }
+    val storedSources = remember { mutableStateListOf<StoredSourceProfile>() }
 
     var activeMedia by remember { mutableStateOf<SniffedMedia?>(null) }
     var isPlayerExpanded by remember { mutableStateOf(false) }
@@ -199,6 +215,51 @@ fun UniversalPlayerApp() {
         ExoPlayer.Builder(context).build().apply {
             playWhenReady = true
         }
+    }
+
+    LaunchedEffect(Unit) {
+        val rawSaved = prefs.getStringSet("stored_sources_v1", emptySet()).orEmpty()
+        rawSaved.forEach { encoded ->
+            val parts = encoded.split(" ")
+            if (parts.isNotEmpty() && parts[0].isNotBlank()) {
+                val u = parts[0]
+                val c = parts.getOrElse(1) { "" }
+                val ua = parts.getOrElse(2) { DESKTOP_USER_AGENT }
+                if (storedSources.none { it.url == u }) {
+                    storedSources.add(StoredSourceProfile(url = u, cookies = c, userAgent = ua))
+                }
+            }
+        }
+    }
+
+    fun persistSources() {
+        val serialized = storedSources.map { profile ->
+            listOf(profile.url, profile.cookies, profile.userAgent).joinToString(" ")
+        }.toSet()
+        prefs.edit()
+            .putStringSet("stored_sources_v1", serialized)
+            .putBoolean("auto_save_cookies", autoSaveCookies)
+            .apply()
+    }
+
+    fun saveSourceWithCookies(targetUrl: String, customCookies: String? = null) {
+        val normalized = normalizeUrl(targetUrl)
+        if (normalized.isBlank()) return
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.flush()
+        val capturedCookies = customCookies ?: (cookieManager.getCookie(normalized).orEmpty())
+        val existingIdx = storedSources.indexOfFirst { it.url == normalized }
+        val updated = StoredSourceProfile(
+            url = normalized,
+            cookies = capturedCookies,
+            userAgent = DESKTOP_USER_AGENT
+        )
+        if (existingIdx >= 0) {
+            storedSources[existingIdx] = updated
+        } else {
+            storedSources.add(0, updated)
+        }
+        persistSources()
     }
 
     DisposableEffect(Unit) {
@@ -237,17 +298,21 @@ fun UniversalPlayerApp() {
             filtered.entries.toList()
         }
 
-    fun triggerSniff(rawUrl: String) {
+    fun triggerSniff(rawUrl: String, overrideCookies: String = "") {
         val normalized = normalizeUrl(rawUrl)
         if (normalized.isBlank()) return
         urlInput = normalized
         activeWebUrl = normalized
         isSniffing = true
-        statusText = "Sniffing $normalized..."
+        statusText = "Sniffing ${shortHostLabel(normalized)}..."
+
+        if (autoSaveCookies) {
+            saveSourceWithCookies(normalized, overrideCookies.ifBlank { null })
+        }
 
         scope.launch {
             val found: List<SniffedMedia> = withContext(Dispatchers.IO) {
-                sniffAllSources(normalized)
+                sniffAllSources(normalized, overrideCookies)
             }
             val host = shortHostLabel(normalized)
             var addedCount = 0
@@ -259,10 +324,11 @@ fun UniversalPlayerApp() {
                 }
             }
             isSniffing = false
+            val siteCount = discoveredItems.map { it.first }.distinct().size.coerceAtLeast(1)
             statusText = if (addedCount > 0) {
-                "Found $addedCount new item(s) on $host"
+                "Feed updated: $addedCount item(s) from $siteCount site(s)"
             } else {
-                "Loaded $host (${discoveredItems.size} total cached)"
+                "Feed synced: ${discoveredItems.size} item(s) from $siteCount site(s)"
             }
         }
     }
@@ -293,10 +359,10 @@ fun UniversalPlayerApp() {
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(WikiBgDark)
+            .background(ObsidianCanvas)
     ) {
         Scaffold(
-            containerColor = WikiBgDark,
+            containerColor = ObsidianCanvas,
             topBar = {
                 Column(
                     modifier = Modifier
@@ -305,9 +371,48 @@ fun UniversalPlayerApp() {
                             top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
                             start = 16.dp,
                             end = 16.dp,
-                            bottom = 8.dp
+                            bottom = 6.dp
                         )
                 ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = when (selectedTab) {
+                                0 -> "Feeds"
+                                1 -> "Downloads"
+                                else -> "Settings"
+                            },
+                            style = MaterialTheme.typography.headlineMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = WarmIvory
+                        )
+                        IconButton(
+                            onClick = {
+                                val target = urlInput.ifBlank { activeWebUrl ?: "" }
+                                if (target.isNotBlank()) {
+                                    triggerSniff(target)
+                                } else {
+                                    statusText = "Ready to sniff or browse"
+                                }
+                            },
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(CircleShape)
+                                .background(EspressoCard)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh Feed",
+                                tint = AmberGold
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(8.dp))
+
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -321,14 +426,14 @@ fun UniversalPlayerApp() {
                             shape = RoundedCornerShape(16.dp),
                             placeholder = { Text("Paste site or stream URL") },
                             colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = WikiSurfaceWarm,
-                                unfocusedContainerColor = WikiSurfaceWarm,
-                                focusedBorderColor = WikiGoldAccent,
-                                unfocusedBorderColor = Color(0xFF3A3026),
-                                focusedTextColor = WikiTextPrimary,
-                                unfocusedTextColor = WikiTextPrimary,
-                                focusedPlaceholderColor = WikiTextMuted,
-                                unfocusedPlaceholderColor = WikiTextMuted
+                                focusedContainerColor = EspressoCard,
+                                unfocusedContainerColor = EspressoCard,
+                                focusedBorderColor = AmberGold,
+                                unfocusedBorderColor = IslandBorder,
+                                focusedTextColor = WarmIvory,
+                                unfocusedTextColor = WarmIvory,
+                                focusedPlaceholderColor = WarmMuted,
+                                unfocusedPlaceholderColor = WarmMuted
                             )
                         )
                         IconButton(
@@ -336,21 +441,20 @@ fun UniversalPlayerApp() {
                             modifier = Modifier
                                 .size(50.dp)
                                 .clip(RoundedCornerShape(16.dp))
-                                .background(WikiGoldAccent)
+                                .background(AmberGold)
                         ) {
                             Icon(
                                 imageVector = Icons.Rounded.Search,
                                 contentDescription = "Sniff URL",
-                                tint = Color(0xFF1A1207)
+                                tint = Color(0xFF140E04)
                             )
                         }
                     }
                 }
             },
             bottomBar = {
-                FloatingThickIslandNavBar(
+                SignatureFloatingIslandBar(
                     selectedTab = selectedTab,
-                    offlineCount = offlineDownloads.size,
                     onSelectTab = { selectedTab = it }
                 )
             }
@@ -381,8 +485,45 @@ fun UniversalPlayerApp() {
                         }
                     )
 
-                    1 -> PersistentSiteWebViewer(
-                        targetUrl = activeWebUrl ?: "https://example.com",
+                    1 -> DownloadsTabContent(
+                        discoveredItems = discoveredItems,
+                        offlineDownloads = offlineDownloads,
+                        onPlayMedia = { media ->
+                            activeMedia = media
+                            isPlayerExpanded = false
+                        },
+                        onDownloadMedia = { site, media ->
+                            downloadMediaOffline(site, media)
+                        }
+                    )
+
+                    else -> SettingsAndVaultTabContent(
+                        currentUrlInput = urlInput,
+                        activeWebUrl = activeWebUrl,
+                        storedSources = storedSources,
+                        autoSaveCookies = autoSaveCookies,
+                        onToggleAutoSaveCookies = { enabled ->
+                            autoSaveCookies = enabled
+                            persistSources()
+                        },
+                        onSaveCurrentSource = { rawUrl, cookies ->
+                            saveSourceWithCookies(rawUrl, cookies)
+                            statusText = "Saved source & cookies: ${shortHostLabel(rawUrl)}"
+                        },
+                        onFetchSourceFeed = { profile ->
+                            applyCookiesToManager(profile.url, profile.cookies)
+                            selectedTab = 0
+                            triggerSniff(profile.url, profile.cookies)
+                        },
+                        onOpenSourceInWebView = { profile ->
+                            applyCookiesToManager(profile.url, profile.cookies)
+                            urlInput = profile.url
+                            activeWebUrl = profile.url
+                        },
+                        onDeleteSource = { profile ->
+                            storedSources.removeAll { it.url == profile.url }
+                            persistSources()
+                        },
                         onMediaIntercepted = { mediaUrl ->
                             val host = shortHostLabel(activeWebUrl ?: mediaUrl)
                             if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == mediaUrl }) {
@@ -392,19 +533,9 @@ fun UniversalPlayerApp() {
                                     type = classifyMediaKind(mediaUrl),
                                     sourceTag = "WebView Sniff"
                                 )
-                                val itemPair: Pair<String, SniffedMedia> = host to detected
-                                discoveredItems.add(0, itemPair)
+                                discoveredItems.add(0, host to detected)
                                 statusText = "Captured stream from $host"
                             }
-                        }
-                    )
-
-                    2 -> OfflineDownloadsTab(
-                        discoveredItems = discoveredItems,
-                        offlineDownloads = offlineDownloads,
-                        onPlayMedia = { media ->
-                            activeMedia = media
-                            isPlayerExpanded = false
                         }
                     )
                 }
@@ -438,9 +569,8 @@ fun UniversalPlayerApp() {
 }
 
 @Composable
-private fun FloatingThickIslandNavBar(
+private fun SignatureFloatingIslandBar(
     selectedTab: Int,
-    offlineCount: Int,
     onSelectTab: (Int) -> Unit
 ) {
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
@@ -449,75 +579,54 @@ private fun FloatingThickIslandNavBar(
         modifier = Modifier
             .fillMaxWidth()
             .padding(
-                start = 24.dp,
-                end = 24.dp,
-                bottom = navBottomPadding + 14.dp,
-                top = 6.dp
+                start = 28.dp,
+                end = 28.dp,
+                bottom = navBottomPadding + 16.dp,
+                top = 8.dp
             ),
         contentAlignment = Alignment.Center
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(82.dp),
-            shape = RoundedCornerShape(34.dp),
-            color = WikiIslandWarm,
-            tonalElevation = 4.dp,
-            shadowElevation = 10.dp
+                .height(86.dp)
+                .border(1.dp, IslandBorder, RoundedCornerShape(43.dp)),
+            shape = RoundedCornerShape(43.dp),
+            color = IslandShell,
+            shadowElevation = 14.dp
         ) {
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                    .padding(horizontal = 20.dp),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                val tabs = listOf(
-                    Triple(0, Icons.Rounded.PlayArrow, "Feeds"),
-                    Triple(1, Icons.Rounded.Search, "Browser"),
-                    Triple(2, Icons.Rounded.KeyboardArrowDown, "Offline ($offlineCount)")
+                val navItems = listOf(
+                    Triple(0, Icons.Rounded.KeyboardArrowDown, "Feeds"),
+                    Triple(1, Icons.Rounded.FormatListBulleted, "Downloads"),
+                    Triple(2, Icons.Rounded.Settings, "Settings")
                 )
 
-                tabs.forEach { tabItem ->
-                    val index = tabItem.first
-                    val iconVector = tabItem.second
-                    val labelText = tabItem.third
-                    val isSelected = selectedTab == index
+                navItems.forEach { entry ->
+                    val index = entry.first
+                    val icon = entry.second
+                    val desc = entry.third
+                    val active = selectedTab == index
 
-                    Column(
+                    Box(
                         modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(24.dp))
-                            .clickable { onSelectTab(index) }
-                            .padding(vertical = 2.dp),
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Center
+                            .size(56.dp)
+                            .clip(CircleShape)
+                            .background(if (active) AmberGold else Color.Transparent)
+                            .clickable { onSelectTab(index) },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(64.dp)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(17.dp))
-                                .background(
-                                    if (isSelected) WikiGoldPillBg else Color.Transparent
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = iconVector,
-                                contentDescription = labelText,
-                                tint = if (isSelected) WikiGoldAccent else WikiTextMuted,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.height(4.dp))
-                        Text(
-                            text = labelText,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal,
-                            color = if (isSelected) WikiTextPrimary else WikiTextMuted,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                        Icon(
+                            imageVector = icon,
+                            contentDescription = desc,
+                            tint = if (active) Color(0xFF140E04) else WarmIvory,
+                            modifier = Modifier.size(26.dp)
                         )
                     }
                 }
@@ -526,7 +635,17 @@ private fun FloatingThickIslandNavBar(
     }
 }
 
-private fun sniffAllSources(targetUrl: String): List<SniffedMedia> {
+private fun applyCookiesToManager(targetUrl: String, cookieHeader: String) {
+    if (cookieHeader.isBlank()) return
+    val cookieManager = CookieManager.getInstance()
+    cookieManager.setAcceptCookie(true)
+    cookieHeader.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { cookiePair ->
+        cookieManager.setCookie(targetUrl, cookiePair)
+    }
+    cookieManager.flush()
+}
+
+private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<SniffedMedia> {
     val combined = LinkedHashMap<String, SniffedMedia>()
 
     if (isDirectMediaResource(targetUrl)) {
@@ -535,29 +654,34 @@ private fun sniffAllSources(targetUrl: String): List<SniffedMedia> {
             title = directTitle,
             url = targetUrl,
             type = classifyMediaKind(targetUrl),
-            sourceTag = ""
+            sourceTag = "Direct URL"
         )
     }
 
     runSnifferSafe(targetUrl).forEach { item ->
-        combined[item.url] = item.copy(sourceTag = "")
+        combined[item.url] = item
     }
 
     runCatching {
-        val doc = Jsoup.connect(targetUrl)
+        val conn = Jsoup.connect(targetUrl)
             .userAgent(DESKTOP_USER_AGENT)
             .timeout(12_000)
-            .get()
+        if (cookies.isNotBlank()) {
+            conn.header("Cookie", cookies)
+        }
+        val doc = conn.get()
 
         doc.select("video, audio, source, track").forEach { el ->
             val src = el.absUrl("src").ifBlank { el.attr("src") }
             if (src.isNotBlank() && isDirectMediaResource(src)) {
-                val fallbackName = src.substringAfterLast('/').substringBefore('?').ifBlank { "Media" }
+                val title = el.attr("title")
+                    .ifBlank { el.parent()?.selectFirst("h1, h2, h3, a")?.text() ?: "" }
+                    .ifBlank { src.substringAfterLast('/').substringBefore('?').ifBlank { "Media" } }
                 combined[src] = SniffedMedia(
-                    title = fallbackName,
+                    title = title,
                     url = src,
                     type = classifyMediaKind(src),
-                    sourceTag = ""
+                    sourceTag = "DOM Media Tag"
                 )
             }
         }
@@ -565,12 +689,13 @@ private fun sniffAllSources(targetUrl: String): List<SniffedMedia> {
         doc.select("a[href]").forEach { link ->
             val href = link.absUrl("href").ifBlank { link.attr("href") }
             if (href.isNotBlank() && isDirectMediaResource(href)) {
-                val fallbackName = href.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" }
+                val title = link.text().trim()
+                    .ifBlank { href.substringAfterLast('/').substringBefore('?').ifBlank { "Stream Link" } }
                 combined[href] = SniffedMedia(
-                    title = fallbackName,
+                    title = title,
                     url = href,
                     type = classifyMediaKind(href),
-                    sourceTag = ""
+                    sourceTag = "Link"
                 )
             }
         }
@@ -594,12 +719,15 @@ private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
             val cls = element.javaClass
             val extractedUrl = readStringProp(cls, element, "url", "getUrl", "mediaUrl", "getMediaUrl")
                 ?: return@mapNotNull null
-            val fallbackName = extractedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media" }
+            val extractedTitle = readStringProp(cls, element, "title", "getTitle", "name", "getName")
+                ?: extractedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media Item" }
+            val extractedTag = readStringProp(cls, element, "sourceTag", "getSourceTag", "tag", "getTag")
+                ?: "MediaSniffer"
             SniffedMedia(
-                title = fallbackName,
+                title = extractedTitle,
                 url = extractedUrl,
                 type = classifyMediaKind(extractedUrl),
-                sourceTag = ""
+                sourceTag = extractedTag
             )
         }
     } catch (_: Throwable) {
@@ -649,7 +777,7 @@ private fun FeedsTabContent(
             Text(
                 text = statusText,
                 style = MaterialTheme.typography.bodySmall,
-                color = WikiTextMuted,
+                color = WarmIvory,
                 modifier = Modifier.weight(1f)
             )
             if (isSniffing) {
@@ -657,13 +785,13 @@ private fun FeedsTabContent(
                     modifier = Modifier
                         .padding(start = 8.dp)
                         .size(20.dp),
-                    color = WikiGoldAccent,
+                    color = AmberGold,
                     strokeWidth = 2.dp
                 )
             }
         }
 
-        Spacer(modifier = Modifier.height(10.dp))
+        Spacer(modifier = Modifier.height(12.dp))
 
         if (groupedSections.isEmpty()) {
             Column(
@@ -677,10 +805,10 @@ private fun FeedsTabContent(
                     onClick = {
                         onQuickTestUrl("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
                     },
-                    shape = RoundedCornerShape(20.dp),
+                    shape = RoundedCornerShape(22.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = WikiGoldPillBg,
-                        contentColor = WikiGoldAccent
+                        containerColor = EspressoChip,
+                        contentColor = AmberGold
                     )
                 ) {
                     Icon(
@@ -696,7 +824,7 @@ private fun FeedsTabContent(
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(bottom = 220.dp),
-                verticalArrangement = Arrangement.spacedBy(20.dp)
+                verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
                 items(groupedSections, key = { item -> item.key }) { entry ->
                     val site = entry.key
@@ -708,72 +836,82 @@ private fun FeedsTabContent(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text(
-                                text = shortHostLabel(site),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = WikiTextPrimary,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.weight(1f)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = shortHostLabel(site),
+                                    style = MaterialTheme.typography.titleLarge,
+                                    fontWeight = FontWeight.Bold,
+                                    color = WarmIvory,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "${siteItems.size} item(s) • $site",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = WarmMuted,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(10.dp))
                             Button(
                                 onClick = { onToggleSiteFocus(site) },
-                                shape = RoundedCornerShape(18.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(22.dp),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (focusedSite == site) WikiGoldAccent else WikiSurfaceWarm,
-                                    contentColor = if (focusedSite == site) Color(0xFF1A1207) else WikiGoldAccent
+                                    containerColor = if (focusedSite == site) AmberGold else EspressoChip,
+                                    contentColor = if (focusedSite == site) Color(0xFF140E04) else WarmIvory
                                 )
                             ) {
                                 Text(
-                                    text = if (focusedSite == site) "Focused" else "Site",
-                                    style = MaterialTheme.typography.labelMedium
+                                    text = if (focusedSite == site) "Showing Feed" else "Site Feed",
+                                    style = MaterialTheme.typography.labelLarge
                                 )
                             }
                         }
 
-                        Spacer(modifier = Modifier.height(10.dp))
+                        Spacer(modifier = Modifier.height(12.dp))
 
                         LazyRow(
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(end = 6.dp)
                         ) {
                             items(siteItems, key = { item -> item.second.url }) { pair ->
                                 val media = pair.second
                                 Column(
                                     modifier = Modifier
-                                        .width(204.dp)
-                                        .clip(RoundedCornerShape(16.dp))
-                                        .background(WikiSurfaceWarm)
+                                        .width(228.dp)
                                         .clickable { onPlayMedia(media) }
-                                        .padding(8.dp)
                                 ) {
                                     MediaThumbnailBox(
                                         mediaUrl = media.url,
                                         typeLabel = media.type.name,
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(114.dp)
+                                            .height(132.dp)
                                     )
-                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Spacer(modifier = Modifier.height(8.dp))
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.End,
+                                        horizontalArrangement = Arrangement.SpaceBetween,
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
+                                        Text(
+                                            text = media.sourceTag,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = WarmMuted,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f)
+                                        )
                                         IconButton(
                                             onClick = { onDownloadMedia(site, media) },
-                                            modifier = Modifier
-                                                .size(34.dp)
-                                                .clip(CircleShape)
-                                                .background(WikiGoldPillBg)
+                                            modifier = Modifier.size(34.dp)
                                         ) {
                                             Icon(
                                                 imageVector = Icons.Rounded.KeyboardArrowDown,
-                                                contentDescription = "Download",
-                                                tint = WikiGoldAccent
+                                                contentDescription = "Download Item",
+                                                tint = AmberGold
                                             )
                                         }
                                     }
@@ -788,10 +926,11 @@ private fun FeedsTabContent(
 }
 
 @Composable
-private fun OfflineDownloadsTab(
+private fun DownloadsTabContent(
     discoveredItems: List<Pair<String, SniffedMedia>>,
     offlineDownloads: Map<String, String>,
-    onPlayMedia: (SniffedMedia) -> Unit
+    onPlayMedia: (SniffedMedia) -> Unit,
+    onDownloadMedia: (String, SniffedMedia) -> Unit
 ) {
     val savedMedia = remember(discoveredItems.size, offlineDownloads.size) {
         discoveredItems
@@ -800,51 +939,345 @@ private fun OfflineDownloadsTab(
             .distinctBy { media -> media.url }
     }
 
-    if (savedMedia.isEmpty()) {
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            Icon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = null,
-                tint = WikiTextMuted,
-                modifier = Modifier.size(36.dp)
-            )
-        }
-    } else {
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp),
-            contentPadding = PaddingValues(top = 8.dp, bottom = 220.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            items(savedMedia, key = { media -> media.url }) { media ->
+    val queuedMedia = remember(discoveredItems.size, offlineDownloads.size) {
+        discoveredItems
+            .filter { pair -> !offlineDownloads.containsKey(pair.second.url) }
+            .distinctBy { pair -> pair.second.url }
+    }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 220.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        if (savedMedia.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Offline (${savedMedia.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = WarmIvory
+                )
+            }
+            items(savedMedia, key = { media -> "saved_${media.url}" }) { media ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(18.dp))
-                        .background(WikiSurfaceWarm)
+                        .background(EspressoCard)
                         .clickable { onPlayMedia(media) }
                         .padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(40.dp)
-                            .clip(CircleShape)
-                            .background(WikiGoldPillBg),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.PlayArrow,
-                            contentDescription = "Play",
-                            tint = WikiGoldAccent
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play Offline",
+                        tint = AmberGold,
+                        modifier = Modifier.size(26.dp)
+                    )
                     Icon(
                         imageVector = Icons.Rounded.KeyboardArrowDown,
                         contentDescription = null,
-                        tint = WikiGoldAccent
+                        tint = WarmMuted
+                    )
+                }
+            }
+        }
+
+        if (queuedMedia.isNotEmpty()) {
+            item {
+                Text(
+                    text = "Available (${queuedMedia.size})",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = WarmIvory
+                )
+            }
+            items(queuedMedia, key = { pair -> "avail_${pair.second.url}" }) { pair ->
+                val site = pair.first
+                val media = pair.second
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(EspressoCard)
+                        .clickable { onPlayMedia(media) }
+                        .padding(14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        contentDescription = "Play Stream",
+                        tint = WarmIvory,
+                        modifier = Modifier.size(26.dp)
+                    )
+                    IconButton(
+                        onClick = { onDownloadMedia(site, media) },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(EspressoChip)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.KeyboardArrowDown,
+                            contentDescription = "Save Offline",
+                            tint = AmberGold
+                        )
+                    }
+                }
+            }
+        }
+
+        if (savedMedia.isEmpty() && queuedMedia.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(220.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.FormatListBulleted,
+                        contentDescription = null,
+                        tint = WarmMuted,
+                        modifier = Modifier.size(40.dp)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@SuppressLint("SetJavaScriptEnabled")
+@Composable
+private fun SettingsAndVaultTabContent(
+    currentUrlInput: String,
+    activeWebUrl: String?,
+    storedSources: List<StoredSourceProfile>,
+    autoSaveCookies: Boolean,
+    onToggleAutoSaveCookies: (Boolean) -> Unit,
+    onSaveCurrentSource: (String, String?) -> Unit,
+    onFetchSourceFeed: (StoredSourceProfile) -> Unit,
+    onOpenSourceInWebView: (StoredSourceProfile) -> Unit,
+    onDeleteSource: (StoredSourceProfile) -> Unit,
+    onMediaIntercepted: (String) -> Unit
+) {
+    var manualUrl by remember(currentUrlInput) { mutableStateOf(currentUrlInput) }
+    var manualCookies by remember { mutableStateOf("") }
+    var showBrowserPanel by remember { mutableStateOf(false) }
+
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(horizontal = 16.dp),
+        contentPadding = PaddingValues(top = 6.dp, bottom = 220.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        item {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(EspressoCard)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "URL & Cookie Vault",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = WarmIvory
+                    )
+                    Button(
+                        onClick = { onToggleAutoSaveCookies(!autoSaveCookies) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = if (autoSaveCookies) AmberGold else EspressoChip,
+                            contentColor = if (autoSaveCookies) Color(0xFF140E04) else WarmMuted
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (autoSaveCookies) "Cookies Auto" else "Cookies Manual",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = manualUrl,
+                    onValueChange = { manualUrl = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text("Source URL") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = EspressoChip,
+                        unfocusedContainerColor = EspressoChip,
+                        focusedBorderColor = AmberGold,
+                        unfocusedBorderColor = IslandBorder,
+                        focusedTextColor = WarmIvory,
+                        unfocusedTextColor = WarmIvory
+                    )
+                )
+
+                OutlinedTextField(
+                    value = manualCookies,
+                    onValueChange = { manualCookies = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(14.dp),
+                    placeholder = { Text("Cookies (optional, auto-grabbed from browser)") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = EspressoChip,
+                        unfocusedContainerColor = EspressoChip,
+                        focusedBorderColor = AmberGold,
+                        unfocusedBorderColor = IslandBorder,
+                        focusedTextColor = WarmIvory,
+                        unfocusedTextColor = WarmIvory
+                    )
+                )
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val sourceCandidate = manualUrl.ifBlank { activeWebUrl.orEmpty() }
+                            if (sourceCandidate.isNotBlank()) {
+                                onSaveCurrentSource(sourceCandidate, manualCookies.ifBlank { null })
+                                manualCookies = ""
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberGold,
+                            contentColor = Color(0xFF140E04)
+                        )
+                    ) {
+                        Text("Save Source")
+                    }
+
+                    Button(
+                        onClick = { showBrowserPanel = !showBrowserPanel },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoChip,
+                            contentColor = AmberGold
+                        )
+                    ) {
+                        Text(if (showBrowserPanel) "Hide Web" else "Web Session")
+                    }
+                }
+            }
+        }
+
+        if (showBrowserPanel) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(300.dp)
+                        .clip(RoundedCornerShape(20.dp))
+                        .background(EspressoCard)
+                ) {
+                    PersistentSiteWebViewer(
+                        targetUrl = activeWebUrl ?: manualUrl.ifBlank { "https://example.com" },
+                        onMediaIntercepted = onMediaIntercepted
+                    )
+                }
+            }
+        }
+
+        items(storedSources, key = { item -> item.url }) { profile ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(EspressoCard)
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = shortHostLabel(profile.url),
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = WarmIvory,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = profile.url,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarmMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(
+                        onClick = { onDeleteSource(profile) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Delete,
+                            contentDescription = "Remove Stored Source",
+                            tint = WarmMuted
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { onFetchSourceFeed(profile) },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberGold,
+                            contentColor = Color(0xFF140E04)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("Get Feed")
+                    }
+                    Button(
+                        onClick = {
+                            onOpenSourceInWebView(profile)
+                            showBrowserPanel = true
+                        },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoChip,
+                            contentColor = WarmIvory
+                        ),
+                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp)
+                    ) {
+                        Text("Load Cookies")
+                    }
+                    Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = if (profile.cookies.isNotBlank()) "Cookies saved" else "No cookies",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = if (profile.cookies.isNotBlank()) AmberGold else WarmMuted
                     )
                 }
             }
@@ -880,6 +1313,11 @@ private fun PersistentSiteWebViewer(
 
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
+                override fun onPageFinished(view: WebView?, url: String?) {
+                    super.onPageFinished(view, url)
+                    CookieManager.getInstance().flush()
+                }
+
                 override fun onLoadResource(view: WebView?, url: String?) {
                     super.onLoadResource(view, url)
                     if (url != null && isDirectMediaResource(url)) {
@@ -919,15 +1357,15 @@ private fun PersistentSiteWebViewer(
             onClick = { webView.reload() },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
-                .padding(end = 24.dp, bottom = 116.dp)
-                .size(46.dp)
+                .padding(12.dp)
+                .size(42.dp)
                 .clip(CircleShape)
-                .background(WikiGoldPillBg)
+                .background(EspressoChip)
         ) {
             Icon(
                 imageVector = Icons.Rounded.Refresh,
                 contentDescription = "Reload",
-                tint = WikiGoldAccent
+                tint = AmberGold
             )
         }
     }
@@ -951,7 +1389,7 @@ private fun MovableMiniVideoWindow(
     val miniWidthPx = with(density) { miniWidthDp.toPx() }
     val miniHeightPx = with(density) { miniHeightDp.toPx() }
     val marginPx = with(density) { 14.dp.toPx() }
-    val bottomSafePx = with(density) { 118.dp.toPx() }
+    val bottomSafePx = with(density) { 124.dp.toPx() }
 
     var offsetX by remember {
         mutableFloatStateOf((screenWidthPx - miniWidthPx - marginPx).coerceAtLeast(marginPx))
@@ -1000,12 +1438,12 @@ private fun MovableMiniVideoWindow(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(CircleShape)
-                    .background(WikiIslandWarm.copy(alpha = 0.85f))
+                    .background(IslandShell.copy(alpha = 0.88f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowUp,
                     contentDescription = "Expand",
-                    tint = WikiGoldAccent,
+                    tint = AmberGold,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1014,12 +1452,12 @@ private fun MovableMiniVideoWindow(
                 modifier = Modifier
                     .size(30.dp)
                     .clip(CircleShape)
-                    .background(WikiIslandWarm.copy(alpha = 0.85f))
+                    .background(IslandShell.copy(alpha = 0.88f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Close",
-                    tint = WikiTextPrimary,
+                    tint = WarmIvory,
                     modifier = Modifier.size(18.dp)
                 )
             }
@@ -1085,12 +1523,12 @@ private fun ExpandedBorderlessPlayer(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(WikiIslandWarm.copy(alpha = 0.85f))
+                    .background(IslandShell.copy(alpha = 0.88f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "Minimize",
-                    tint = WikiGoldAccent
+                    tint = AmberGold
                 )
             }
 
@@ -1099,12 +1537,12 @@ private fun ExpandedBorderlessPlayer(
                 modifier = Modifier
                     .size(42.dp)
                     .clip(CircleShape)
-                    .background(WikiIslandWarm.copy(alpha = 0.85f))
+                    .background(IslandShell.copy(alpha = 0.88f))
             ) {
                 Icon(
                     imageVector = Icons.Rounded.Close,
                     contentDescription = "Close",
-                    tint = WikiTextPrimary
+                    tint = WarmIvory
                 )
             }
         }
@@ -1133,8 +1571,8 @@ private fun MediaThumbnailBox(
 
     Box(
         modifier = modifier
-            .clip(RoundedCornerShape(14.dp))
-            .background(WikiIslandWarm),
+            .clip(RoundedCornerShape(18.dp))
+            .background(EspressoCard),
         contentAlignment = Alignment.Center
     ) {
         val bmp = thumbnail
@@ -1149,22 +1587,26 @@ private fun MediaThumbnailBox(
             Icon(
                 imageVector = Icons.Rounded.PlayArrow,
                 contentDescription = null,
-                tint = WikiGoldAccent,
-                modifier = Modifier.size(34.dp)
+                tint = AmberGold,
+                modifier = Modifier.size(36.dp)
             )
         }
 
-        Text(
-            text = typeLabel,
-            style = MaterialTheme.typography.labelSmall,
-            color = WikiGoldAccent,
+        Box(
             modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .padding(6.dp)
+                .align(Alignment.TopStart)
+                .padding(10.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .background(WikiBgDark.copy(alpha = 0.82f))
-                .padding(horizontal = 7.dp, vertical = 2.dp)
-        )
+                .background(EspressoChip.copy(alpha = 0.92f))
+                .padding(horizontal = 8.dp, vertical = 4.dp)
+        ) {
+            Text(
+                text = typeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = AmberGold
+            )
+        }
     }
 }
 
