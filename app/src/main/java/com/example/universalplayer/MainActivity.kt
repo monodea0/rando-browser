@@ -1,4 +1,3 @@
-
 package com.example.universalplayer
 
 import android.content.Context
@@ -324,7 +323,6 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
     var activeTitle by remember { mutableStateOf<String?>(null) }
     var activeUri by remember { mutableStateOf<String?>(null) }
     var isPlayerExpanded by remember { mutableStateOf(false) }
-    var isPlaying by remember { mutableStateOf(false) }
     var isSniffing by remember { mutableStateOf(false) }
     var statusText by remember { mutableStateOf("Ready to sniff site feeds.") }
 
@@ -335,7 +333,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
             override fun onIsPlayingChanged(playing: Boolean) {
-                isPlaying = playing
+                // Keep listener attached for future playback state hooks
             }
         }
         exoPlayer.addListener(listener)
@@ -359,7 +357,6 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         activeUri = null
         activeTitle = null
         isPlayerExpanded = false
-        isPlaying = false
     }
 
     fun sniffWebsites(sitesToSniff: List<String>, switchToFeeds: Boolean = false) {
@@ -495,62 +492,20 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
         }
     }
 
+    val showTopExpandedPlayer = activeUri != null && isPlayerExpanded
+
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding()
+                .then(if (!showTopExpandedPlayer) Modifier.statusBarsPadding() else Modifier)
         ) {
-            val sectionTitle = when (selectedTab) {
-                0 -> "Downloads"
-                1 -> if (focusedSite != null) "Feed • ${shortHostLabel(focusedSite!!)}" else "Feeds"
-                else -> "Settings"
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text(
-                    text = sectionTitle,
-                    style = MaterialTheme.typography.headlineSmall,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
-                )
-                if (selectedTab == 1) {
-                    if (focusedSite != null) {
-                        OutlinedButton(
-                            onClick = { focusedSite = null },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            modifier = Modifier.padding(end = 4.dp)
-                        ) {
-                            Text("All Sites", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                    IconButton(
-                        onClick = { sniffWebsites(websites, switchToFeeds = false) },
-                        enabled = !isSniffing
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Refresh,
-                            contentDescription = "Refresh Feeds",
-                            tint = MaterialTheme.colorScheme.primary
-                        )
-                    }
-                }
-            }
-
-            // Full-width edge-to-edge borderless expanded player
-            if (activeUri != null && isPlayerExpanded) {
+            if (showTopExpandedPlayer) {
+                // True zero-forehead edge-to-edge player extending right into the status bar
                 Box(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(236.dp)
+                        .height(268.dp)
                         .background(Color.Black)
                 ) {
                     AndroidView(
@@ -570,10 +525,11 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .statusBarsPadding()
                             .align(Alignment.TopCenter)
                             .background(
                                 Brush.verticalGradient(
-                                    colors = listOf(Color(0xB8000000), Color.Transparent)
+                                    colors = listOf(Color(0x99000000), Color.Transparent)
                                 )
                             )
                             .padding(horizontal = 12.dp, vertical = 4.dp),
@@ -610,6 +566,50 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                     }
                 }
                 Spacer(modifier = Modifier.height(8.dp))
+            } else {
+                val sectionTitle = when (selectedTab) {
+                    0 -> "Downloads"
+                    1 -> if (focusedSite != null) "Feed • ${shortHostLabel(focusedSite!!)}" else "Feeds"
+                    else -> "Settings"
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = sectionTitle,
+                        style = MaterialTheme.typography.headlineSmall,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (selectedTab == 1) {
+                        if (focusedSite != null) {
+                            OutlinedButton(
+                                onClick = { focusedSite = null },
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                modifier = Modifier.padding(end = 4.dp)
+                            ) {
+                                Text("All Sites", style = MaterialTheme.typography.labelMedium)
+                            }
+                        }
+                        IconButton(
+                            onClick = { sniffWebsites(websites, switchToFeeds = false) },
+                            enabled = !isSniffing
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Refresh,
+                                contentDescription = "Refresh Feeds",
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
             }
 
             when (selectedTab) {
@@ -630,7 +630,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
 
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 176.dp),
+                            contentPadding = PaddingValues(bottom = 196.dp),
                             verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
                             if (filteredDownloads.isEmpty()) {
@@ -727,7 +727,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
 
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 184.dp),
+                            contentPadding = PaddingValues(bottom = 204.dp),
                             verticalArrangement = Arrangement.spacedBy(20.dp)
                         ) {
                             items(groupedFeedSections, key = { it.key }) { (site, siteItems) ->
@@ -917,7 +917,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
 
                         LazyColumn(
                             modifier = Modifier.fillMaxSize(),
-                            contentPadding = PaddingValues(bottom = 176.dp),
+                            contentPadding = PaddingValues(bottom = 196.dp),
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             items(websites, key = { it }) { site ->
@@ -965,7 +965,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
             }
         }
 
-        // Bottom stack: Floating mini player window (live video) + Iconic Floating Nav Island
+        // Bottom stack: Shaved-down floating video window + Iconic Floating Nav Island
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
@@ -975,81 +975,43 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             if (activeUri != null && !isPlayerExpanded) {
-                Surface(
+                Box(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { isPlayerExpanded = true },
-                    shape = RoundedCornerShape(22.dp),
-                    color = Color(0xFF282018).copy(alpha = 0.98f),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
-                    shadowElevation = 10.dp
+                        .size(width = 176.dp, height = 102.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(Color.Black)
+                        .clickable { isPlayerExpanded = true }
                 ) {
-                    Row(
+                    AndroidView(
+                        factory = { ctx ->
+                            PlayerView(ctx).apply {
+                                player = exoPlayer
+                                useController = false
+                                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                            }
+                        },
+                        update = { view ->
+                            view.player = exoPlayer
+                        },
+                        modifier = Modifier.fillMaxSize()
+                    )
+
+                    Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 10.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                            .size(26.dp)
+                            .clip(CircleShape)
+                            .background(Color(0x99000000))
+                            .clickable { stopPlayer() },
+                        contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(width = 124.dp, height = 74.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(Color.Black)
-                        ) {
-                            AndroidView(
-                                factory = { ctx ->
-                                    PlayerView(ctx).apply {
-                                        player = exoPlayer
-                                        useController = false
-                                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                                    }
-                                },
-                                update = { view ->
-                                    view.player = exoPlayer
-                                },
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = activeTitle ?: "Now Playing",
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = if (isPlaying) "Playing • Tap to expand" else "Paused • Tap to expand",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                            )
-                        }
-                        IconButton(
-                            onClick = {
-                                if (exoPlayer.isPlaying) {
-                                    exoPlayer.pause()
-                                } else {
-                                    exoPlayer.play()
-                                }
-                            },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = if (isPlaying) Icons.Rounded.KeyboardArrowDown else Icons.Rounded.PlayArrow,
-                                contentDescription = if (isPlaying) "Pause" else "Play",
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                        IconButton(
-                            onClick = { stopPlayer() },
-                            modifier = Modifier.size(36.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Stop Player"
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close Player",
+                            tint = Color.White,
+                            modifier = Modifier.size(16.dp)
+                        )
                     }
                 }
             }
