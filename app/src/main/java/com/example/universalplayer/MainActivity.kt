@@ -106,6 +106,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.jsoup.Jsoup
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -223,7 +224,7 @@ fun UniversalPlayerApp() {
 
         scope.launch {
             val found: List<SniffedMedia> = withContext(Dispatchers.IO) {
-                runSnifferSafe(normalized)
+                sniffAllSources(normalized)
             }
             val host = shortHostLabel(normalized)
             var addedCount = 0
@@ -238,7 +239,7 @@ fun UniversalPlayerApp() {
             statusText = if (addedCount > 0) {
                 "Found $addedCount new item(s) on $host"
             } else {
-                "Loaded $host (${discoveredItems.size} total cached)"
+                "Loaded $host in Browser tab (${discoveredItems.size} cached)"
             }
         }
     }
@@ -350,6 +351,9 @@ fun UniversalPlayerApp() {
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
+                        },
+                        onQuickTestUrl = { sampleUrl ->
+                            triggerSniff(sampleUrl)
                         }
                     )
 
@@ -361,7 +365,7 @@ fun UniversalPlayerApp() {
                                 val detected = SniffedMedia(
                                     title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
                                     url = mediaUrl,
-                                    type = MediaKind.VIDEO,
+                                    type = classifyMediaKind(mediaUrl),
                                     sourceTag = "WebView Sniff"
                                 )
                                 val itemPair: Pair<String, SniffedMedia> = host to detected
@@ -411,6 +415,62 @@ fun UniversalPlayerApp() {
     }
 }
 
+private fun sniffAllSources(targetUrl: String): List<SniffedMedia> {
+    val combined = LinkedHashMap<String, SniffedMedia>()
+
+    if (isDirectMediaResource(targetUrl)) {
+        val directTitle = targetUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Direct Media" }
+        combined[targetUrl] = SniffedMedia(
+            title = directTitle,
+            url = targetUrl,
+            type = classifyMediaKind(targetUrl),
+            sourceTag = "Direct URL"
+        )
+    }
+
+    runSnifferSafe(targetUrl).forEach { item ->
+        combined[item.url] = item
+    }
+
+    runCatching {
+        val doc = Jsoup.connect(targetUrl)
+            .userAgent(DESKTOP_USER_AGENT)
+            .timeout(12_000)
+            .get()
+
+        doc.select("video, audio, source, track").forEach { el ->
+            val src = el.absUrl("src").ifBlank { el.attr("src") }
+            if (src.isNotBlank() && isDirectMediaResource(src)) {
+                val title = el.attr("title")
+                    .ifBlank { el.parent()?.selectFirst("h1, h2, h3, a")?.text() ?: "" }
+                    .ifBlank { src.substringAfterLast('/').substringBefore('?').ifBlank { "Media" } }
+                combined[src] = SniffedMedia(
+                    title = title,
+                    url = src,
+                    type = classifyMediaKind(src),
+                    sourceTag = "HTML Tag"
+                )
+            }
+        }
+
+        doc.select("a[href]").forEach { link ->
+            val href = link.absUrl("href").ifBlank { link.attr("href") }
+            if (href.isNotBlank() && isDirectMediaResource(href)) {
+                val title = link.text().trim()
+                    .ifBlank { href.substringAfterLast('/').substringBefore('?').ifBlank { "Stream Link" } }
+                combined[href] = SniffedMedia(
+                    title = title,
+                    url = href,
+                    type = classifyMediaKind(href),
+                    sourceTag = "Page Link"
+                )
+            }
+        }
+    }
+
+    return combined.values.toList()
+}
+
 private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
     return try {
         val snifferClass = Class.forName("com.example.universalplayer.MediaSniffer")
@@ -430,17 +490,10 @@ private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
                 ?: extractedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media Item" }
             val extractedTag = readStringProp(cls, element, "sourceTag", "getSourceTag", "tag", "getTag")
                 ?: "MediaSniffer"
-            val extractedKind = when {
-                extractedUrl.substringBefore('?').lowercase().endsWith(".m3u8") ||
-                    extractedUrl.substringBefore('?').lowercase().endsWith(".mpd") -> MediaKind.STREAM
-                extractedUrl.substringBefore('?').lowercase().endsWith(".mp3") ||
-                    extractedUrl.substringBefore('?').lowercase().endsWith(".aac") -> MediaKind.AUDIO
-                else -> MediaKind.VIDEO
-            }
             SniffedMedia(
                 title = extractedTitle,
                 url = extractedUrl,
-                type = extractedKind,
+                type = classifyMediaKind(extractedUrl),
                 sourceTag = extractedTag
             )
         }
@@ -475,7 +528,8 @@ private fun FeedsTabContent(
     focusedSite: String?,
     onToggleSiteFocus: (String) -> Unit,
     onPlayMedia: (SniffedMedia) -> Unit,
-    onDownloadMedia: (String, SniffedMedia) -> Unit
+    onDownloadMedia: (String, SniffedMedia) -> Unit,
+    onQuickTestUrl: (String) -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -504,111 +558,141 @@ private fun FeedsTabContent(
 
         Spacer(modifier = Modifier.height(10.dp))
 
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 204.dp),
-            verticalArrangement = Arrangement.spacedBy(20.dp)
-        ) {
-            items(groupedSections, key = { item -> item.key }) { entry ->
-                val site = entry.key
-                val siteItems = entry.value
-
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = shortHostLabel(site),
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${siteItems.size} item(s) - $site",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Button(
-                            onClick = { onToggleSiteFocus(site) },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (focusedSite == site) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.surfaceVariant
-                                },
-                                contentColor = if (focusedSite == site) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurface
-                                }
-                            )
-                        ) {
-                            Text(
-                                text = if (focusedSite == site) "Showing Feed" else "Site Feed",
-                                style = MaterialTheme.typography.labelMedium
-                            )
-                        }
+        if (groupedSections.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(vertical = 24.dp),
+                verticalArrangement = Arrangement.Center,
+                horizontalAlignment = Alignment.CenterHorizontally
+            ) {
+                Text(
+                    text = "No sniffed feeds yet",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+                Spacer(modifier = Modifier.height(6.dp))
+                Text(
+                    text = "Paste a page or direct video/stream URL above, or load a sample stream to test the mini & full-screen player.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                Button(
+                    onClick = {
+                        onQuickTestUrl("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
                     }
+                ) {
+                    Text("Load Sample MP4")
+                }
+            }
+        } else {
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(bottom = 204.dp),
+                verticalArrangement = Arrangement.spacedBy(20.dp)
+            ) {
+                items(groupedSections, key = { item -> item.key }) { entry ->
+                    val site = entry.key
+                    val siteItems = entry.value
 
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    LazyRow(
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        contentPadding = PaddingValues(end = 6.dp)
-                    ) {
-                        items(siteItems, key = { item -> item.second.url }) { pair ->
-                            val media = pair.second
-                            Column(
-                                modifier = Modifier
-                                    .width(196.dp)
-                                    .clickable { onPlayMedia(media) }
-                            ) {
-                                MediaThumbnailBox(
-                                    mediaUrl = media.url,
-                                    typeLabel = media.type.name,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(112.dp)
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = shortHostLabel(site),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    verticalAlignment = Alignment.Top
-                                ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = media.title,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            fontWeight = FontWeight.SemiBold,
-                                            maxLines = 2,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = media.sourceTag,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                Text(
+                                    text = "${siteItems.size} item(s) - $site",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Button(
+                                onClick = { onToggleSiteFocus(site) },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (focusedSite == site) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceVariant
+                                    },
+                                    contentColor = if (focusedSite == site) {
+                                        MaterialTheme.colorScheme.onPrimary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
                                     }
-                                    IconButton(
-                                        onClick = { onDownloadMedia(site, media) },
-                                        modifier = Modifier.size(32.dp)
+                                )
+                            ) {
+                                Text(
+                                    text = if (focusedSite == site) "Showing Feed" else "Site Feed",
+                                    style = MaterialTheme.typography.labelMedium
+                                )
+                            }
+                        }
+
+                        Spacer(modifier = Modifier.height(8.dp))
+
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            contentPadding = PaddingValues(end = 6.dp)
+                        ) {
+                            items(siteItems, key = { item -> item.second.url }) { pair ->
+                                val media = pair.second
+                                Column(
+                                    modifier = Modifier
+                                        .width(196.dp)
+                                        .clickable { onPlayMedia(media) }
+                                ) {
+                                    MediaThumbnailBox(
+                                        mediaUrl = media.url,
+                                        typeLabel = media.type.name,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(112.dp)
+                                    )
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.Top
                                     ) {
-                                        Icon(
-                                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                                            contentDescription = "Download Item",
-                                            tint = MaterialTheme.colorScheme.primary
-                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = media.title,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = media.sourceTag,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(
+                                            onClick = { onDownloadMedia(site, media) },
+                                            modifier = Modifier.size(32.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.KeyboardArrowDown,
+                                                contentDescription = "Download Item",
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -627,7 +711,10 @@ private fun OfflineDownloadsTab(
     onPlayMedia: (SniffedMedia) -> Unit
 ) {
     val savedMedia = remember(discoveredItems.size, offlineDownloads.size) {
-        discoveredItems.map { item -> item.second }.filter { media -> offlineDownloads.containsKey(media.url) }.distinctBy { media -> media.url }
+        discoveredItems
+            .map { item -> item.second }
+            .filter { media -> offlineDownloads.containsKey(media.url) }
+            .distinctBy { media -> media.url }
     }
 
     if (savedMedia.isEmpty()) {
@@ -1011,6 +1098,15 @@ private fun MediaThumbnailBox(
                 .background(Color.Black.copy(alpha = 0.7f))
                 .padding(horizontal = 6.dp, vertical = 2.dp)
         )
+    }
+}
+
+private fun classifyMediaKind(url: String): MediaKind {
+    val clean = url.substringBefore('?').lowercase()
+    return when {
+        clean.endsWith(".m3u8") || clean.endsWith(".mpd") -> MediaKind.STREAM
+        clean.endsWith(".mp3") || clean.endsWith(".aac") || clean.endsWith(".wav") || clean.endsWith(".ogg") -> MediaKind.AUDIO
+        else -> MediaKind.VIDEO
     }
 }
 
