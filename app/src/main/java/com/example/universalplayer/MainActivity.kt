@@ -50,7 +50,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
-import androidx.compose.material.icons.rounded.FormatListBulleted
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -65,6 +64,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.darkColorScheme
@@ -200,7 +200,7 @@ fun UniversalPlayerApp() {
     var focusedSite by remember { mutableStateOf<String?>(null) }
     var statusText by remember { mutableStateOf("Ready to sniff or browse") }
     var isSniffing by remember { mutableStateOf(false) }
-    var autoSaveCookies onSaveCookiesState by remember {
+    var autoSaveCookies by remember {
         mutableStateOf(prefs.getBoolean("auto_save_cookies", true))
     }
 
@@ -604,7 +604,7 @@ private fun SignatureFloatingIslandBar(
             ) {
                 val navItems = listOf(
                     Triple(0, Icons.Rounded.KeyboardArrowDown, "Feeds"),
-                    Triple(1, Icons.Rounded.FormatListBulleted, "Downloads"),
+                    Triple(1, Icons.Rounded.Menu, "Downloads"),
                     Triple(2, Icons.Rounded.Settings, "Settings")
                 )
 
@@ -1041,7 +1041,7 @@ private fun DownloadsTabContent(
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.FormatListBulleted,
+                        imageVector = Icons.Rounded.Menu,
                         contentDescription = null,
                         tint = WarmMuted,
                         modifier = Modifier.size(40.dp)
