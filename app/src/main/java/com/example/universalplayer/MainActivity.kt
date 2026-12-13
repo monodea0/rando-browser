@@ -27,11 +27,11 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.List
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.RssFeed
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -616,7 +616,7 @@ fun UniversalPlayerApp(initialSharedUrl: String?) {
                                     Spacer(modifier = Modifier.width(6.dp))
                                     IconButton(onClick = { queueDownload(site, media) }) {
                                         Icon(
-                                            imageVector = Icons.Rounded.ArrowDownward,
+                                            imageVector = Icons.Rounded.KeyboardArrowDown,
                                             contentDescription = "Download Item",
                                             tint = MaterialTheme.colorScheme.primary
                                         )
@@ -775,7 +775,7 @@ private fun FloatingNavIsland(
                 contentDescription = "Downloads"
             ) { tint ->
                 Icon(
-                    imageVector = Icons.Rounded.ArrowDownward,
+                    imageVector = Icons.Rounded.KeyboardArrowDown,
                     contentDescription = "Downloads",
                     tint = tint,
                     modifier = Modifier.size(22.dp)
@@ -788,7 +788,7 @@ private fun FloatingNavIsland(
                 contentDescription = "Feeds"
             ) { tint ->
                 Icon(
-                    imageVector = Icons.Rounded.RssFeed,
+                    imageVector = Icons.Rounded.List,
                     contentDescription = "Feeds",
                     tint = tint,
                     modifier = Modifier.size(22.dp)
