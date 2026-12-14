@@ -93,6 +93,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
+import androidx.compose.ui.input.nestedscroll.NestedScrollSource
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -384,92 +387,26 @@ fun UniversalPlayerApp() {
         Scaffold(
             containerColor = ObsidianCanvas,
             topBar = {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(
-                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 8.dp,
+                            top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
                             start = 16.dp,
                             end = 16.dp,
-                            bottom = 6.dp
+                            bottom = 8.dp
                         )
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = when (selectedTab) {
-                                0 -> "Feeds"
-                                1 -> "Downloads"
-                                else -> "Settings"
-                            },
-                            style = MaterialTheme.typography.headlineMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = WarmIvory
-                        )
-                        IconButton(
-                            onClick = {
-                                val target = urlInput.ifBlank { activeWebUrl ?: "" }
-                                if (target.isNotBlank()) {
-                                    triggerSniff(target)
-                                } else {
-                                    statusText = "Ready to sniff or browse"
-                                }
-                            },
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(EspressoCard)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Refresh,
-                                contentDescription = "Refresh Feed",
-                                tint = AmberGold
-                            )
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(8.dp))
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        OutlinedTextField(
-                            value = urlInput,
-                            onValueChange = { urlInput = it },
-                            modifier = Modifier.weight(1f),
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp),
-                            placeholder = { Text("Paste site or stream URL") },
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedContainerColor = EspressoCard,
-                                unfocusedContainerColor = EspressoCard,
-                                focusedBorderColor = AmberGold,
-                                unfocusedBorderColor = IslandBorder,
-                                focusedTextColor = WarmIvory,
-                                unfocusedTextColor = WarmIvory,
-                                focusedPlaceholderColor = WarmMuted,
-                                unfocusedPlaceholderColor = WarmMuted
-                            )
-                        )
-                        IconButton(
-                            onClick = { triggerSniff(urlInput) },
-                            modifier = Modifier
-                                .size(50.dp)
-                                .clip(RoundedCornerShape(16.dp))
-                                .background(AmberGold)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Search,
-                                contentDescription = "Sniff URL",
-                                tint = Color(0xFF140E04)
-                            )
-                        }
-                    }
+                    Text(
+                        text = when (selectedTab) {
+                            0 -> "Feeds"
+                            1 -> "Downloads"
+                            else -> "Settings"
+                        },
+                        style = MaterialTheme.typography.headlineMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = WarmIvory
+                    )
                 }
             },
             bottomBar = {
@@ -490,6 +427,14 @@ fun UniversalPlayerApp() {
                         isSniffing = isSniffing,
                         groupedSections = groupedSections,
                         focusedSite = focusedSite,
+                        onRefresh = {
+                            val target = urlInput.ifBlank { activeWebUrl ?: "" }
+                            if (target.isNotBlank()) {
+                                triggerSniff(target)
+                            } else {
+                                triggerSniff("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
+                            }
+                        },
                         onToggleSiteFocus = { site ->
                             focusedSite = if (focusedSite == site) null else site
                         },
@@ -642,10 +587,10 @@ private fun SignatureFloatingIslandBar(
             modifier = Modifier
                 .width(216.dp)
                 .height(64.dp)
-                .border(1.dp, IslandBorder, RoundedCornerShape(32.dp)),
+                .border(1.dp, IslandBorder.copy(alpha = 0.65f), RoundedCornerShape(32.dp)),
             shape = RoundedCornerShape(32.dp),
-            color = IslandShell,
-            shadowElevation = 12.dp
+            color = IslandShell.copy(alpha = 0.72f),
+            shadowElevation = 8.dp
         ) {
             Row(
                 modifier = Modifier
@@ -1142,16 +1087,78 @@ private fun FeedsTabContent(
     isSniffing: Boolean,
     groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>>,
     focusedSite: String?,
+    onRefresh: () -> Unit,
     onToggleSiteFocus: (String) -> Unit,
     onPlayMedia: (String, SniffedMedia) -> Unit,
     onDownloadMedia: (String, SniffedMedia) -> Unit,
     onQuickTestUrl: (String) -> Unit
 ) {
+    val density = LocalDensity.current
+    val pullThresholdPx = with(density) { 84.dp.toPx() }
+    var pullOffsetPx by remember { mutableFloatStateOf(0f) }
+
+    LaunchedEffect(isSniffing) {
+        if (!isSniffing) {
+            pullOffsetPx = 0f
+        }
+    }
+
+    val pullRefreshConnection = remember(isSniffing, pullThresholdPx) {
+        object : NestedScrollConnection {
+            override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
+                if (source == NestedScrollSource.UserInput && available.y < 0f && pullOffsetPx > 0f) {
+                    val consumed = available.y.coerceAtLeast(-pullOffsetPx)
+                    pullOffsetPx = (pullOffsetPx + consumed).coerceAtLeast(0f)
+                    return Offset(0f, consumed)
+                }
+                return Offset.Zero
+            }
+
+            override fun onPostScroll(
+                consumed: Offset,
+                available: Offset,
+                source: NestedScrollSource
+            ): Offset {
+                if (source == NestedScrollSource.UserInput && available.y > 0f && !isSniffing) {
+                    pullOffsetPx = (pullOffsetPx + available.y * 0.55f).coerceAtMost(pullThresholdPx * 1.4f)
+                    return Offset(0f, available.y)
+                }
+                return Offset.Zero
+            }
+
+            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+                if (pullOffsetPx >= pullThresholdPx && !isSniffing) {
+                    pullOffsetPx = pullThresholdPx * 0.65f
+                    onRefresh()
+                } else {
+                    pullOffsetPx = 0f
+                }
+                return androidx.compose.ui.unit.Velocity.Zero
+            }
+        }
+    }
+
     Column(
         modifier = Modifier
             .fillMaxSize()
+            .nestedScroll(pullRefreshConnection)
             .padding(horizontal = 16.dp)
     ) {
+        if (pullOffsetPx > 4f || isSniffing) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(with(density) { (pullOffsetPx.coerceAtLeast(36f)).toDp() }),
+                contentAlignment = Alignment.Center
+            ) {
+                CircularProgressIndicator(
+                    modifier = Modifier.size(22.dp),
+                    color = AmberGold,
+                    strokeWidth = 2.dp
+                )
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
