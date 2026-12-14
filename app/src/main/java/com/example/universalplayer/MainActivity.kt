@@ -526,7 +526,8 @@ fun UniversalPlayerApp() {
                     )
                 }
 
-                PlayerMode.NORMAL -> {
+                PlayerMode.NORMAL, PlayerMode.FULLSCREEN -> {
+                    val isFs = playerMode == PlayerMode.FULLSCREEN
                     val recommendations = remember(discoveredItems.size, currentMedia.url) {
                         discoveredItems.filter { it.second.url != currentMedia.url }
                     }
@@ -535,9 +536,12 @@ fun UniversalPlayerApp() {
                         media = currentMedia,
                         site = activeSite,
                         isDownloaded = offlineDownloads.containsKey(currentMedia.url),
+                        isFullscreen = isFs,
                         recommendations = recommendations,
                         onMinimize = { playerMode = PlayerMode.MINI },
-                        onEnterFullscreen = { playerMode = PlayerMode.FULLSCREEN },
+                        onToggleFullscreen = {
+                            playerMode = if (isFs) PlayerMode.NORMAL else PlayerMode.FULLSCREEN
+                        },
                         onDownload = {
                             downloadMediaOffline(activeSite.ifBlank { shortHostLabel(currentMedia.url) }, currentMedia)
                         },
@@ -553,13 +557,6 @@ fun UniversalPlayerApp() {
                             activeSite = recSite
                             activeMedia = recMedia
                         }
-                    )
-                }
-
-                PlayerMode.FULLSCREEN -> {
-                    FullscreenNormalPlayer(
-                        exoPlayer = exoPlayer,
-                        onExitFullscreen = { playerMode = PlayerMode.NORMAL }
                     )
                 }
             }
@@ -704,25 +701,52 @@ private fun YouTubeNormalWatchScreen(
     media: SniffedMedia,
     site: String,
     isDownloaded: Boolean,
+    isFullscreen: Boolean,
     recommendations: List<Pair<String, SniffedMedia>>,
     onMinimize: () -> Unit,
-    onEnterFullscreen: () -> Unit,
+    onToggleFullscreen: () -> Unit,
     onDownload: () -> Unit,
     onGoToSource: () -> Unit,
     onSelectRecommendation: (String, SniffedMedia) -> Unit
 ) {
+    val context = LocalContext.current
     val statusTopPadding = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+    DisposableEffect(isFullscreen) {
+        val activity = context as? ComponentActivity
+        val window = activity?.window
+        val controller = window?.let {
+            runCatching { WindowCompat.getInsetsController(it, it.decorView) }.getOrNull()
+        }
+        if (isFullscreen) {
+            runCatching {
+                controller?.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller?.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            if (isFullscreen) {
+                runCatching {
+                    controller?.show(WindowInsetsCompat.Type.systemBars())
+                }
+            }
+        }
+    }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
             .background(ObsidianCanvas)
     ) {
-        // Consistent-size video box extending up to the status bar with natural aspect-ratio fit
+        // Single continuous PlayerView across normal & fullscreen so rotation/surface swap never crashes
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(statusTopPadding + 228.dp)
+                .then(
+                    if (isFullscreen) Modifier.weight(1f)
+                    else Modifier.height(statusTopPadding + 228.dp)
+                )
                 .background(Color.Black)
         ) {
             AndroidView(
@@ -740,203 +764,146 @@ private fun YouTubeNormalWatchScreen(
                 onRelease = { view -> view.player = null },
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = statusTopPadding)
+                    .padding(top = if (isFullscreen) 0.dp else statusTopPadding)
             )
 
-            // Minimize chevron top-left (clear of status bar & bottom controls)
-            IconButton(
-                onClick = onMinimize,
-                modifier = Modifier
-                    .align(Alignment.TopStart)
-                    .padding(top = statusTopPadding + 4.dp, start = 8.dp)
-                    .size(34.dp)
-                    .clip(CircleShape)
-                    .background(Color.Black.copy(alpha = 0.45f))
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = "Minimize",
-                    tint = WarmIvory,
-                    modifier = Modifier.size(20.dp)
-                )
+            if (!isFullscreen) {
+                IconButton(
+                    onClick = onMinimize,
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = statusTopPadding + 4.dp, start = 8.dp)
+                        .size(34.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.45f))
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = "Minimize",
+                        tint = WarmIvory,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
             }
 
-            // Fullscreen maximize top-right (zero overlap with PlayerView's bottom settings gear)
             IconButton(
-                onClick = onEnterFullscreen,
+                onClick = onToggleFullscreen,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
-                    .padding(top = statusTopPadding + 4.dp, end = 8.dp)
+                    .padding(
+                        top = if (isFullscreen) 12.dp else statusTopPadding + 4.dp,
+                        end = 8.dp
+                    )
                     .size(34.dp)
                     .clip(CircleShape)
                     .background(Color.Black.copy(alpha = 0.45f))
             ) {
-                FullscreenCornerIcon(
-                    tint = WarmIvory,
-                    modifier = Modifier.size(16.dp)
-                )
+                if (isFullscreen) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Exit Fullscreen",
+                        tint = WarmIvory,
+                        modifier = Modifier.size(18.dp)
+                    )
+                } else {
+                    FullscreenCornerIcon(
+                        tint = WarmIvory,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
             }
         }
 
-        // Only two YouTube-style pill buttons: Download + Go to Source
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Button(
-                onClick = onDownload,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(22.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = if (isDownloaded) AmberGold else EspressoChip,
-                    contentColor = if (isDownloaded) Color(0xFF140E04) else WarmIvory
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+        if (!isFullscreen) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Icon(
-                    imageVector = Icons.Rounded.KeyboardArrowDown,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = if (isDownloaded) "Downloaded" else "Download",
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-
-            Button(
-                onClick = onGoToSource,
-                modifier = Modifier.weight(1f),
-                shape = RoundedCornerShape(22.dp),
-                colors = ButtonDefaults.buttonColors(
-                    containerColor = EspressoChip,
-                    contentColor = AmberGold
-                ),
-                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
-            ) {
-                Icon(
-                    imageVector = Icons.Rounded.ArrowForward,
-                    contentDescription = null,
-                    modifier = Modifier.size(18.dp)
-                )
-                Spacer(modifier = Modifier.width(6.dp))
-                Text(
-                    text = "Go to Source",
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
-
-        // YouTube-style recommendations list below
-        LazyColumn(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            items(recommendations, key = { item -> "rec_${item.second.url}" }) { pair ->
-                val recSite = pair.first
-                val recMedia = pair.second
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable { onSelectRecommendation(recSite, recMedia) }
+                Button(
+                    onClick = onDownload,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = if (isDownloaded) AmberGold else EspressoChip,
+                        contentColor = if (isDownloaded) Color(0xFF140E04) else WarmIvory
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
                 ) {
-                    MediaThumbnailBox(
-                        mediaUrl = recMedia.url,
-                        typeLabel = recMedia.type.name,
+                    Icon(
+                        imageVector = Icons.Rounded.KeyboardArrowDown,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = if (isDownloaded) "Downloaded" else "Download",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+
+                Button(
+                    onClick = onGoToSource,
+                    modifier = Modifier.weight(1f),
+                    shape = RoundedCornerShape(22.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = EspressoChip,
+                        contentColor = AmberGold
+                    ),
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.ArrowForward,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text(
+                        text = "Go to Source",
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f),
+                contentPadding = PaddingValues(
+                    start = 16.dp,
+                    end = 16.dp,
+                    bottom = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() + 24.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                items(recommendations, key = { item -> "rec_${item.second.url}" }) { pair ->
+                    val recSite = pair.first
+                    val recMedia = pair.second
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(16f / 9f)
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Text(
-                        text = shortHostLabel(recSite),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = WarmMuted,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                            .clickable { onSelectRecommendation(recSite, recMedia) }
+                    ) {
+                        MediaThumbnailBox(
+                            mediaUrl = recMedia.url,
+                            typeLabel = recMedia.type.name,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = shortHostLabel(recSite),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarmMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
-        }
-    }
-}
-
-@OptIn(UnstableApi::class)
-@Composable
-private fun FullscreenNormalPlayer(
-    exoPlayer: ExoPlayer,
-    onExitFullscreen: () -> Unit
-) {
-    val context = LocalContext.current
-
-    DisposableEffect(Unit) {
-        val activity = context as? ComponentActivity
-        val window = activity?.window
-        val controller = window?.let {
-            runCatching { WindowCompat.getInsetsController(it, it.decorView) }.getOrNull()
-        }
-        runCatching {
-            controller?.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller?.hide(WindowInsetsCompat.Type.systemBars())
-        }
-
-        onDispose {
-            runCatching {
-                controller?.show(WindowInsetsCompat.Type.systemBars())
-            }
-        }
-    }
-
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Color.Black)
-    ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = true
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                    layoutParams = ViewGroup.LayoutParams(
-                        ViewGroup.LayoutParams.MATCH_PARENT,
-                        ViewGroup.LayoutParams.MATCH_PARENT
-                    )
-                }
-            },
-            onRelease = { view -> view.player = null },
-            modifier = Modifier.fillMaxSize()
-        )
-
-        IconButton(
-            onClick = onExitFullscreen,
-            modifier = Modifier
-                .align(Alignment.TopEnd)
-                .padding(
-                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
-                    end = 14.dp
-                )
-                .size(40.dp)
-                .clip(CircleShape)
-                .background(Color.Black.copy(alpha = 0.55f))
-        ) {
-            Icon(
-                imageVector = Icons.Rounded.Close,
-                contentDescription = "Exit Fullscreen",
-                tint = WarmIvory
-            )
         }
     }
 }
@@ -1498,19 +1465,18 @@ private fun SettingsAndVaultTabContent(
         ) {
             PersistentSiteWebViewer(
                 targetUrl = browserUrl,
-                onMediaIntercepted = onMediaIntercepted,
+                onMediaIntercepted = {},
                 onLongPressDownloadUrl = { longUrl ->
-                    onMediaIntercepted(longUrl)
                     coroutineScope.launch(Dispatchers.IO) {
                         val host = shortHostLabel(longUrl)
                         val item = SniffedMedia(
-                            title = longUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Download" },
+                            title = longUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Content" },
                             url = longUrl,
                             type = classifyMediaKind(longUrl),
                             sourceTag = "Long Press",
                             sourcePageUrl = browserUrl
                         )
-                        downloadToAppStorage(ctx, host, item)
+                        downloadAnyContentToAppStorage(ctx, host, item)
                     }
                 },
                 modifier = Modifier
@@ -1774,13 +1740,8 @@ private fun PersistentSiteWebViewer(
             setOnLongClickListener { view ->
                 val wv = view as? WebView ?: return@setOnLongClickListener false
                 val hit = wv.hitTestResult
-                val candidate = hit.extra
-                if (!candidate.isNullOrBlank() && (
-                        hit.type == WebView.HitTestResult.IMAGE_TYPE ||
-                            hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
-                            hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE
-                        )
-                ) {
+                val candidate = hit.extra?.trim().orEmpty()
+                if (candidate.isNotBlank() && hit.type != WebView.HitTestResult.UNKNOWN_TYPE) {
                     onLongPressDownloadUrl(candidate)
                     true
                 } else {
@@ -1791,13 +1752,6 @@ private fun PersistentSiteWebViewer(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     CookieManager.getInstance().flush()
-                }
-
-                override fun onLoadResource(view: WebView?, url: String?) {
-                    super.onLoadResource(view, url)
-                    if (url != null && isDirectMediaResource(url)) {
-                        onMediaIntercepted(url)
-                    }
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -1941,6 +1895,12 @@ private fun isDirectMediaResource(url: String): Boolean {
         clean.endsWith(".webm") ||
         clean.endsWith(".mp3") ||
         clean.endsWith(".aac")
+}
+
+private fun downloadAnyContentToAppStorage(context: Context, site: String, media: SniffedMedia): String? {
+    val resolvedUrl = normalizeUrl(media.url)
+    if (resolvedUrl.isBlank()) return null
+    return downloadToAppStorage(context, site, media.copy(url = resolvedUrl))
 }
 
 private fun downloadToAppStorage(context: Context, site: String, media: SniffedMedia): String? {
