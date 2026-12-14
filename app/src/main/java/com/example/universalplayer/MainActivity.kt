@@ -689,6 +689,7 @@ private fun MovableMiniVideoWindow(
                     resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
                 }
             },
+            onRelease = { view -> view.player = null },
             modifier = Modifier
                 .fillMaxSize()
                 .clickable { onExpand() }
@@ -736,6 +737,7 @@ private fun YouTubeNormalWatchScreen(
                         )
                     }
                 },
+                onRelease = { view -> view.player = null },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = statusTopPadding)
@@ -881,17 +883,19 @@ private fun FullscreenNormalPlayer(
     DisposableEffect(Unit) {
         val activity = context as? ComponentActivity
         val window = activity?.window
-        val previousOrientation = activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-
-        val controller = window?.let { WindowCompat.getInsetsController(it, it.decorView) }
-        controller?.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller?.hide(WindowInsetsCompat.Type.systemBars())
+        val controller = window?.let {
+            runCatching { WindowCompat.getInsetsController(it, it.decorView) }.getOrNull()
+        }
+        runCatching {
+            controller?.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller?.hide(WindowInsetsCompat.Type.systemBars())
+        }
 
         onDispose {
-            controller?.show(WindowInsetsCompat.Type.systemBars())
-            activity?.requestedOrientation = previousOrientation
+            runCatching {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
     }
 
@@ -912,6 +916,7 @@ private fun FullscreenNormalPlayer(
                     )
                 }
             },
+            onRelease = { view -> view.player = null },
             modifier = Modifier.fillMaxSize()
         )
 
@@ -919,7 +924,10 @@ private fun FullscreenNormalPlayer(
             onClick = onExitFullscreen,
             modifier = Modifier
                 .align(Alignment.TopEnd)
-                .padding(top = 14.dp, end = 14.dp)
+                .padding(
+                    top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + 10.dp,
+                    end = 14.dp
+                )
                 .size(40.dp)
                 .clip(CircleShape)
                 .background(Color.Black.copy(alpha = 0.55f))
@@ -1461,14 +1469,85 @@ private fun SettingsAndVaultTabContent(
     var manualUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput) }
     var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://example.com" }) }
     var manualCookies by remember { mutableStateOf("") }
-    var expandedWebView by remember { mutableStateOf(false) }
+    var openSiteFullscreen by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeWebUrl, openWebTrigger) {
         val target = activeWebUrl
         if (!target.isNullOrBlank()) {
             manualUrl = target
             browserUrl = target
+            if (openWebTrigger > 0) {
+                openSiteFullscreen = true
+            }
         }
+    }
+
+    BackHandler(enabled = openSiteFullscreen) {
+        openSiteFullscreen = false
+    }
+
+    if (openSiteFullscreen) {
+        val ctx = LocalContext.current
+        val coroutineScope = rememberCoroutineScope()
+        val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(ObsidianCanvas)
+        ) {
+            PersistentSiteWebViewer(
+                targetUrl = browserUrl,
+                onMediaIntercepted = onMediaIntercepted,
+                onLongPressDownloadUrl = { longUrl ->
+                    onMediaIntercepted(longUrl)
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val host = shortHostLabel(longUrl)
+                        val item = SniffedMedia(
+                            title = longUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Download" },
+                            url = longUrl,
+                            type = classifyMediaKind(longUrl),
+                            sourceTag = "Long Press",
+                            sourcePageUrl = browserUrl
+                        )
+                        downloadToAppStorage(ctx, host, item)
+                    }
+                },
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = topPad + 52.dp)
+            )
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(EspressoCard)
+                    .padding(top = topPad + 6.dp, start = 14.dp, end = 10.dp, bottom = 6.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = shortHostLabel(browserUrl),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = WarmIvory,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                IconButton(
+                    onClick = { openSiteFullscreen = false },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Close Site",
+                        tint = AmberGold
+                    )
+                }
+            }
+        }
+        return
     }
 
     LazyColumn(
@@ -1560,6 +1639,7 @@ private fun SettingsAndVaultTabContent(
                                 browserUrl = normalized
                                 onSaveCurrentSource(normalized, manualCookies.ifBlank { null })
                                 manualCookies = ""
+                                openSiteFullscreen = true
                             }
                         },
                         modifier = Modifier.weight(1f),
@@ -1569,78 +1649,8 @@ private fun SettingsAndVaultTabContent(
                             contentColor = Color(0xFF140E04)
                         )
                     ) {
-                        Text("Open URL")
+                        Text("Open Site")
                     }
-                }
-            }
-        }
-
-        item {
-            val ctx = LocalContext.current
-            val coroutineScope = rememberCoroutineScope()
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(20.dp))
-                    .background(EspressoCard)
-                    .padding(10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = shortHostLabel(browserUrl),
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = WarmIvory,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Button(
-                        onClick = { expandedWebView = !expandedWebView },
-                        shape = RoundedCornerShape(14.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EspressoChip,
-                            contentColor = AmberGold
-                        ),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
-                    ) {
-                        Text(
-                            text = if (expandedWebView) "Collapse" else "Expand",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(if (expandedWebView) 560.dp else 320.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(ObsidianCanvas)
-                ) {
-                    PersistentSiteWebViewer(
-                        targetUrl = browserUrl,
-                        onMediaIntercepted = onMediaIntercepted,
-                        onLongPressDownloadUrl = { longUrl ->
-                            onMediaIntercepted(longUrl)
-                            coroutineScope.launch(Dispatchers.IO) {
-                                val host = shortHostLabel(longUrl)
-                                val item = SniffedMedia(
-                                    title = longUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Download" },
-                                    url = longUrl,
-                                    type = classifyMediaKind(longUrl),
-                                    sourceTag = "Long Press",
-                                    sourcePageUrl = browserUrl
-                                )
-                                downloadToAppStorage(ctx, host, item)
-                            }
-                        }
-                    )
                 }
             }
         }
@@ -1709,6 +1719,7 @@ private fun SettingsAndVaultTabContent(
                             manualUrl = profile.url
                             browserUrl = profile.url
                             onOpenSourceInWebView(profile)
+                            openSiteFullscreen = true
                         },
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
@@ -1736,7 +1747,8 @@ private fun SettingsAndVaultTabContent(
 private fun PersistentSiteWebViewer(
     targetUrl: String,
     onMediaIntercepted: (String) -> Unit,
-    onLongPressDownloadUrl: (String) -> Unit = {}
+    onLongPressDownloadUrl: (String) -> Unit = {},
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val webView = remember {
@@ -1811,7 +1823,7 @@ private fun PersistentSiteWebViewer(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
             factory = { webView },
             modifier = Modifier.fillMaxSize()
