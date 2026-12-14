@@ -1458,13 +1458,15 @@ private fun SettingsAndVaultTabContent(
     onDeleteSource: (StoredSourceProfile) -> Unit,
     onMediaIntercepted: (String) -> Unit
 ) {
-    var manualUrl by remember(currentUrlInput) { mutableStateOf(currentUrlInput) }
+    var manualUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput) }
+    var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://example.com" }) }
     var manualCookies by remember { mutableStateOf("") }
-    var showBrowserPanel by remember { mutableStateOf(false) }
 
-    LaunchedEffect(openWebTrigger) {
-        if (openWebTrigger > 0) {
-            showBrowserPanel = true
+    LaunchedEffect(activeWebUrl, openWebTrigger) {
+        val target = activeWebUrl
+        if (!target.isNullOrBlank()) {
+            manualUrl = target
+            browserUrl = target
         }
     }
 
@@ -1517,7 +1519,7 @@ private fun SettingsAndVaultTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    placeholder = { Text("Source URL") },
+                    placeholder = { Text("Enter URL") },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = EspressoChip,
                         unfocusedContainerColor = EspressoChip,
@@ -1534,7 +1536,7 @@ private fun SettingsAndVaultTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
                     shape = RoundedCornerShape(14.dp),
-                    placeholder = { Text("Cookies (optional, auto-grabbed from browser)") },
+                    placeholder = { Text("Cookies (optional)") },
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedContainerColor = EspressoChip,
                         unfocusedContainerColor = EspressoChip,
@@ -1551,9 +1553,11 @@ private fun SettingsAndVaultTabContent(
                 ) {
                     Button(
                         onClick = {
-                            val sourceCandidate = manualUrl.ifBlank { activeWebUrl.orEmpty() }
-                            if (sourceCandidate.isNotBlank()) {
-                                onSaveCurrentSource(sourceCandidate, manualCookies.ifBlank { null })
+                            val normalized = normalizeUrl(manualUrl)
+                            if (normalized.isNotBlank()) {
+                                manualUrl = normalized
+                                browserUrl = normalized
+                                onSaveCurrentSource(normalized, manualCookies.ifBlank { null })
                                 manualCookies = ""
                             }
                         },
@@ -1564,37 +1568,24 @@ private fun SettingsAndVaultTabContent(
                             contentColor = Color(0xFF140E04)
                         )
                     ) {
-                        Text("Save Source")
-                    }
-
-                    Button(
-                        onClick = { showBrowserPanel = !showBrowserPanel },
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = EspressoChip,
-                            contentColor = AmberGold
-                        )
-                    ) {
-                        Text(if (showBrowserPanel) "Hide Web" else "Web Session")
+                        Text("Open URL")
                     }
                 }
             }
         }
 
-        if (showBrowserPanel) {
-            item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(300.dp)
-                        .clip(RoundedCornerShape(20.dp))
-                        .background(EspressoCard)
-                ) {
-                    PersistentSiteWebViewer(
-                        targetUrl = activeWebUrl ?: manualUrl.ifBlank { "https://example.com" },
-                        onMediaIntercepted = onMediaIntercepted
-                    )
-                }
+        item {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(340.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(EspressoCard)
+            ) {
+                PersistentSiteWebViewer(
+                    targetUrl = browserUrl,
+                    onMediaIntercepted = onMediaIntercepted
+                )
             }
         }
 
@@ -1659,8 +1650,9 @@ private fun SettingsAndVaultTabContent(
                     }
                     Button(
                         onClick = {
+                            manualUrl = profile.url
+                            browserUrl = profile.url
                             onOpenSourceInWebView(profile)
-                            showBrowserPanel = true
                         },
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.buttonColors(
