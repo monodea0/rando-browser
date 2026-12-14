@@ -409,12 +409,6 @@ fun UniversalPlayerApp() {
                     )
                 }
             },
-            bottomBar = {
-                SignatureFloatingIslandBar(
-                    selectedTab = selectedTab,
-                    onSelectTab = { selectedTab = it }
-                )
-            }
         ) { innerPadding ->
             Box(
                 modifier = Modifier
@@ -512,6 +506,12 @@ fun UniversalPlayerApp() {
             }
         }
 
+        SignatureFloatingIslandBar(
+            selectedTab = selectedTab,
+            onSelectTab = { selectedTab = it },
+            modifier = Modifier.align(Alignment.BottomCenter)
+        )
+
         val currentMedia = activeMedia
         if (currentMedia != null) {
             when (playerMode) {
@@ -570,16 +570,16 @@ fun UniversalPlayerApp() {
 @Composable
 private fun SignatureFloatingIslandBar(
     selectedTab: Int,
-    onSelectTab: (Int) -> Unit
+    onSelectTab: (Int) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val navBottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
 
     Box(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .padding(
-                bottom = navBottomPadding + 12.dp,
-                top = 4.dp
+                bottom = navBottomPadding + 10.dp
             ),
         contentAlignment = Alignment.Center
     ) {
@@ -1461,6 +1461,7 @@ private fun SettingsAndVaultTabContent(
     var manualUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput) }
     var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://example.com" }) }
     var manualCookies by remember { mutableStateOf("") }
+    var expandedWebView by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeWebUrl, openWebTrigger) {
         val target = activeWebUrl
@@ -1575,17 +1576,72 @@ private fun SettingsAndVaultTabContent(
         }
 
         item {
-            Box(
+            val ctx = LocalContext.current
+            val coroutineScope = rememberCoroutineScope()
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(340.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(EspressoCard)
+                    .padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                PersistentSiteWebViewer(
-                    targetUrl = browserUrl,
-                    onMediaIntercepted = onMediaIntercepted
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = shortHostLabel(browserUrl),
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.Bold,
+                        color = WarmIvory,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Button(
+                        onClick = { expandedWebView = !expandedWebView },
+                        shape = RoundedCornerShape(14.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoChip,
+                            contentColor = AmberGold
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp)
+                    ) {
+                        Text(
+                            text = if (expandedWebView) "Collapse" else "Expand",
+                            style = MaterialTheme.typography.labelMedium
+                        )
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(if (expandedWebView) 560.dp else 320.dp)
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(ObsidianCanvas)
+                ) {
+                    PersistentSiteWebViewer(
+                        targetUrl = browserUrl,
+                        onMediaIntercepted = onMediaIntercepted,
+                        onLongPressDownloadUrl = { longUrl ->
+                            onMediaIntercepted(longUrl)
+                            coroutineScope.launch(Dispatchers.IO) {
+                                val host = shortHostLabel(longUrl)
+                                val item = SniffedMedia(
+                                    title = longUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Download" },
+                                    url = longUrl,
+                                    type = classifyMediaKind(longUrl),
+                                    sourceTag = "Long Press",
+                                    sourcePageUrl = browserUrl
+                                )
+                                downloadToAppStorage(ctx, host, item)
+                            }
+                        }
+                    )
+                }
             }
         }
 
@@ -1679,7 +1735,8 @@ private fun SettingsAndVaultTabContent(
 @Composable
 private fun PersistentSiteWebViewer(
     targetUrl: String,
-    onMediaIntercepted: (String) -> Unit
+    onMediaIntercepted: (String) -> Unit,
+    onLongPressDownloadUrl: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val webView = remember {
@@ -1702,6 +1759,22 @@ private fun PersistentSiteWebViewer(
             }
 
             webChromeClient = WebChromeClient()
+            setOnLongClickListener { view ->
+                val wv = view as? WebView ?: return@setOnLongClickListener false
+                val hit = wv.hitTestResult
+                val candidate = hit.extra
+                if (!candidate.isNullOrBlank() && (
+                        hit.type == WebView.HitTestResult.IMAGE_TYPE ||
+                            hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE ||
+                            hit.type == WebView.HitTestResult.SRC_ANCHOR_TYPE
+                        )
+                ) {
+                    onLongPressDownloadUrl(candidate)
+                    true
+                } else {
+                    false
+                }
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
