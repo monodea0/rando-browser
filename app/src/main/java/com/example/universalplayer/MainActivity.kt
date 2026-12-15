@@ -1644,7 +1644,7 @@ private fun SettingsAndVaultTabContent(
                         if (saved != null) {
                             withContext(Dispatchers.Main) {
                                 offlineDownloads[item.url] = saved
-                                if (discoveredItems.none { it.second.url == item.url }) {
+                                if (discoveredItems.none { pair -> pair.second.url == item.url }) {
                                     discoveredItems.add(0, host to item)
                                 }
                                 statusText = "Downloaded: ${item.title}"
@@ -1881,7 +1881,7 @@ private fun SettingsAndVaultTabContent(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
+@SuppressLint("SetJavaScriptEnabled")
 @Composable
 private fun PersistentSiteWebViewer(
     targetUrl: String,
@@ -1891,9 +1891,6 @@ private fun PersistentSiteWebViewer(
 ) {
     val context = LocalContext.current
     val currentLongPressCallback by androidx.compose.runtime.rememberUpdatedState(onLongPressMediaDetected)
-    var lastTouchX by remember { mutableFloatStateOf(0f) }
-    var lastTouchY by remember { mutableFloatStateOf(0f) }
-
     val webView = remember {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -1914,46 +1911,16 @@ private fun PersistentSiteWebViewer(
             }
 
             webChromeClient = WebChromeClient()
-            setOnTouchListener { _, event ->
-                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
-                    event.actionMasked == android.view.MotionEvent.ACTION_MOVE
-                ) {
-                    lastTouchX = event.x
-                    lastTouchY = event.y
-                }
-                false
-            }
             setOnLongClickListener { view ->
                 val wv = view as? WebView ?: return@setOnLongClickListener false
-                val hit = wv.hitTestResult
-                val hitExtra = hit.extra?.trim().orEmpty()
+                val hitExtra = wv.hitTestResult.extra?.trim().orEmpty()
                 if (hitExtra.isNotBlank() && isDownloadableMediaContent(hitExtra)) {
                     currentLongPressCallback(hitExtra)
                     return@setOnLongClickListener true
                 }
-
-                val js = """
-                    (function() {
-                        var tags = document.querySelectorAll('video, audio, source, a');
-                        for (var i = 0; i < tags.length; i++) {
-                            var el = tags[i];
-                            var r = el.getBoundingClientRect();
-                            if (r.width > 0 && r.height > 0) {
-                                var src = el.currentSrc || el.src || el.href || '';
-                                if (src && /\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv)(\?|$$)/i.test(src)) {
-                                    return src;
-                                }
-                            }
-                        }
-                        var media = document.querySelector('video, audio, source');
-                        if (media) {
-                            return media.currentSrc || media.src || '';
-                        }
-                        return '';
-                    })();
-                """.trimIndent()
+                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
                 wv.evaluateJavascript(js) { rawJson ->
-                    val cleaned = rawJson?.trim()?.removeSurrounding(""")?.replace("\/", "/")?.trim().orEmpty()
+                    val cleaned = rawJson?.trim()?.removeSurrounding("\"")?.replace("\\/", "/")?.trim().orEmpty()
                     if (cleaned.isNotBlank() && isDownloadableMediaContent(cleaned)) {
                         currentLongPressCallback(cleaned)
                     }
