@@ -175,6 +175,40 @@ data class StoredSourceProfile(
     val userAgent: String = DESKTOP_USER_AGENT
 )
 
+
+private object AppSessionHolder {
+    var selectedTab: Int = 0
+    var urlInput: String = ""
+    var activeWebUrl: String? = null
+    var statusText: String = "Ready to sniff or browse"
+    var activeMedia: SniffedMedia? = null
+    var activeSite: String = ""
+    var playerMode: PlayerMode = PlayerMode.NORMAL
+    var openWebInSettingsTrigger: Int = 0
+
+    val discoveredItems = mutableStateListOf<Pair<String, SniffedMedia>>()
+    val offlineDownloads = mutableStateMapOf<String, String>()
+
+    @Volatile
+    private var sharedPlayer: ExoPlayer? = null
+
+    fun getOrCreatePlayer(context: Context): ExoPlayer {
+        val existing = sharedPlayer
+        if (existing != null) return existing
+        return ExoPlayer.Builder(context.applicationContext).build().apply {
+            playWhenReady = true
+            sharedPlayer = this
+        }
+    }
+
+    fun releasePlayer() {
+        runCatching {
+            sharedPlayer?.release()
+        }
+        sharedPlayer = null
+    }
+}
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -198,6 +232,13 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        if (!isChangingConfigurations) {
+            AppSessionHolder.releasePlayer()
+        }
+    }
 }
 
 private const val DESKTOP_USER_AGENT =
@@ -210,29 +251,38 @@ fun UniversalPlayerApp() {
     val scope = rememberCoroutineScope()
     val prefs = remember { context.getSharedPreferences("universal_player_vault", Context.MODE_PRIVATE) }
 
-    var selectedTab by remember { mutableIntStateOf(0) }
-    var urlInput by remember { mutableStateOf("") }
-    var activeWebUrl by remember { mutableStateOf<String?>(null) }
+    var selectedTab by remember { mutableIntStateOf(AppSessionHolder.selectedTab) }
+    var urlInput by remember { mutableStateOf(AppSessionHolder.urlInput) }
+    var activeWebUrl by remember { mutableStateOf(AppSessionHolder.activeWebUrl) }
     var focusedSite by remember { mutableStateOf<String?>(null) }
-    var statusText by remember { mutableStateOf("Ready to sniff or browse") }
+    var statusText by remember { mutableStateOf(AppSessionHolder.statusText) }
     var isSniffing by remember { mutableStateOf(false) }
     var autoSaveCookies by remember {
         mutableStateOf(prefs.getBoolean("auto_save_cookies", true))
     }
 
-    val discoveredItems = remember { mutableStateListOf<Pair<String, SniffedMedia>>() }
-    val offlineDownloads = remember { mutableStateMapOf<String, String>() }
+    val discoveredItems = AppSessionHolder.discoveredItems
+    val offlineDownloads = AppSessionHolder.offlineDownloads
     val storedSources = remember { mutableStateListOf<StoredSourceProfile>() }
 
-    var activeMedia by remember { mutableStateOf<SniffedMedia?>(null) }
-    var activeSite by remember { mutableStateOf("") }
-    var playerMode by remember { mutableStateOf(PlayerMode.NORMAL) }
-    var openWebInSettingsTrigger by remember { mutableIntStateOf(0) }
+    var activeMedia by remember { mutableStateOf(AppSessionHolder.activeMedia) }
+    var activeSite by remember { mutableStateOf(AppSessionHolder.activeSite) }
+    var playerMode by remember { mutableStateOf(AppSessionHolder.playerMode) }
+    var openWebInSettingsTrigger by remember { mutableIntStateOf(AppSessionHolder.openWebInSettingsTrigger) }
+
+    LaunchedEffect(selectedTab, urlInput, activeWebUrl, statusText, activeMedia, activeSite, playerMode, openWebInSettingsTrigger) {
+        AppSessionHolder.selectedTab = selectedTab
+        AppSessionHolder.urlInput = urlInput
+        AppSessionHolder.activeWebUrl = activeWebUrl
+        AppSessionHolder.statusText = statusText
+        AppSessionHolder.activeMedia = activeMedia
+        AppSessionHolder.activeSite = activeSite
+        AppSessionHolder.playerMode = playerMode
+        AppSessionHolder.openWebInSettingsTrigger = openWebInSettingsTrigger
+    }
 
     val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+        AppSessionHolder.getOrCreatePlayer(context)
     }
 
     LaunchedEffect(Unit) {
@@ -280,26 +330,27 @@ fun UniversalPlayerApp() {
         persistSources()
     }
 
-    DisposableEffect(Unit) {
-        onDispose {
-            exoPlayer.release()
-        }
-    }
 
-    LaunchedEffect(activeMedia) {
+
+    LaunchedEffect(activeMedia?.url) {
         val media = activeMedia
         if (media != null) {
-            val localPath = offlineDownloads[media.url]
-            val targetUri = if (localPath != null && File(localPath).exists()) {
-                Uri.fromFile(File(localPath))
-            } else {
-                Uri.parse(media.url)
+            runCatching {
+                val localPath = offlineDownloads[media.url]
+                val targetUri = if (localPath != null && File(localPath).exists()) {
+                    Uri.fromFile(File(localPath))
+                } else {
+                    Uri.parse(media.url)
+                }
+                val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri
+                if (currentUri != targetUri) {
+                    exoPlayer.setMediaItem(MediaItem.fromUri(targetUri))
+                    exoPlayer.prepare()
+                }
+                exoPlayer.playWhenReady = true
             }
-            exoPlayer.setMediaItem(MediaItem.fromUri(targetUri))
-            exoPlayer.prepare()
-            exoPlayer.playWhenReady = true
         } else {
-            exoPlayer.pause()
+            runCatching { exoPlayer.pause() }
         }
     }
 
@@ -757,7 +808,13 @@ private fun YouTubeNormalWatchScreen(
                         )
                     }
                 },
-                onRelease = { view -> view.player = null },
+                update = { view ->
+                    if (view.player !== exoPlayer) {
+                        view.player = exoPlayer
+                    }
+                    view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                },
+                onRelease = { view -> runCatching { view.player = null } },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = if (isFullscreen) 0.dp else statusTopPadding)
@@ -1561,6 +1618,8 @@ private fun SettingsAndVaultTabContent(
     }
 
     if (openSiteFullscreen) {
+        val ctx = LocalContext.current
+        val coroutineScope = rememberCoroutineScope()
         val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
         Box(
@@ -1571,6 +1630,28 @@ private fun SettingsAndVaultTabContent(
             PersistentSiteWebViewer(
                 targetUrl = browserUrl,
                 onMediaIntercepted = {},
+                onLongPressMediaDetected = { detectedUrl ->
+                    coroutineScope.launch(Dispatchers.IO) {
+                        val host = shortHostLabel(detectedUrl.ifBlank { browserUrl })
+                        val item = SniffedMedia(
+                            title = detectedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media" },
+                            url = detectedUrl,
+                            type = classifyMediaKind(detectedUrl),
+                            sourceTag = "Long Press Media",
+                            sourcePageUrl = browserUrl
+                        )
+                        val saved = downloadAnyContentToAppStorage(ctx, host, item)
+                        if (saved != null) {
+                            withContext(Dispatchers.Main) {
+                                offlineDownloads[item.url] = saved
+                                if (discoveredItems.none { it.second.url == item.url }) {
+                                    discoveredItems.add(0, host to item)
+                                }
+                                statusText = "Downloaded: ${item.title}"
+                            }
+                        }
+                    }
+                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = topPad + 52.dp)
@@ -1800,14 +1881,19 @@ private fun SettingsAndVaultTabContent(
     }
 }
 
-@SuppressLint("SetJavaScriptEnabled")
+@SuppressLint("SetJavaScriptEnabled", "ClickableViewAccessibility")
 @Composable
 private fun PersistentSiteWebViewer(
     targetUrl: String,
     onMediaIntercepted: (String) -> Unit,
+    onLongPressMediaDetected: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val currentLongPressCallback by androidx.compose.runtime.rememberUpdatedState(onLongPressMediaDetected)
+    var lastTouchX by remember { mutableFloatStateOf(0f) }
+    var lastTouchY by remember { mutableFloatStateOf(0f) }
+
     val webView = remember {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -1828,6 +1914,52 @@ private fun PersistentSiteWebViewer(
             }
 
             webChromeClient = WebChromeClient()
+            setOnTouchListener { _, event ->
+                if (event.actionMasked == android.view.MotionEvent.ACTION_DOWN ||
+                    event.actionMasked == android.view.MotionEvent.ACTION_MOVE
+                ) {
+                    lastTouchX = event.x
+                    lastTouchY = event.y
+                }
+                false
+            }
+            setOnLongClickListener { view ->
+                val wv = view as? WebView ?: return@setOnLongClickListener false
+                val hit = wv.hitTestResult
+                val hitExtra = hit.extra?.trim().orEmpty()
+                if (hitExtra.isNotBlank() && isDownloadableMediaContent(hitExtra)) {
+                    currentLongPressCallback(hitExtra)
+                    return@setOnLongClickListener true
+                }
+
+                val js = """
+                    (function() {
+                        var tags = document.querySelectorAll('video, audio, source, a');
+                        for (var i = 0; i < tags.length; i++) {
+                            var el = tags[i];
+                            var r = el.getBoundingClientRect();
+                            if (r.width > 0 && r.height > 0) {
+                                var src = el.currentSrc || el.src || el.href || '';
+                                if (src && /\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv)(\?|$$)/i.test(src)) {
+                                    return src;
+                                }
+                            }
+                        }
+                        var media = document.querySelector('video, audio, source');
+                        if (media) {
+                            return media.currentSrc || media.src || '';
+                        }
+                        return '';
+                    })();
+                """.trimIndent()
+                wv.evaluateJavascript(js) { rawJson ->
+                    val cleaned = rawJson?.trim()?.removeSurrounding(""")?.replace("\/", "/")?.trim().orEmpty()
+                    if (cleaned.isNotBlank() && isDownloadableMediaContent(cleaned)) {
+                        currentLongPressCallback(cleaned)
+                    }
+                }
+                false
+            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
@@ -1965,6 +2097,17 @@ private fun shortHostLabel(urlOrHost: String): String {
         val withScheme = if (urlOrHost.startsWith("http")) urlOrHost else "https://$urlOrHost"
         Uri.parse(withScheme).host?.removePrefix("www.") ?: urlOrHost
     }.getOrDefault(urlOrHost)
+}
+
+private fun isDownloadableMediaContent(url: String): Boolean {
+    val clean = url.substringBefore('?').lowercase()
+    return isDirectMediaResource(clean) ||
+        clean.endsWith(".m4a") ||
+        clean.endsWith(".ogg") ||
+        clean.endsWith(".wav") ||
+        clean.endsWith(".mov") ||
+        clean.endsWith(".mkv") ||
+        clean.endsWith(".flac")
 }
 
 private fun isDirectMediaResource(url: String): Boolean {
