@@ -420,7 +420,6 @@ fun UniversalPlayerApp() {
                         statusText = statusText,
                         isSniffing = isSniffing,
                         groupedSections = groupedSections,
-                        focusedSite = focusedSite,
                         onRefresh = {
                             val target = urlInput.ifBlank { activeWebUrl ?: "" }
                             if (target.isNotBlank()) {
@@ -428,9 +427,6 @@ fun UniversalPlayerApp() {
                             } else {
                                 triggerSniff("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
                             }
-                        },
-                        onToggleSiteFocus = { site ->
-                            focusedSite = if (focusedSite == site) null else site
                         },
                         onPlayMedia = { site, media ->
                             activeSite = site
@@ -1061,13 +1057,124 @@ private fun FeedsTabContent(
     statusText: String,
     isSniffing: Boolean,
     groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>>,
-    focusedSite: String?,
     onRefresh: () -> Unit,
-    onToggleSiteFocus: (String) -> Unit,
     onPlayMedia: (String, SniffedMedia) -> Unit,
     onDownloadMedia: (String, SniffedMedia) -> Unit,
     onQuickTestUrl: (String) -> Unit
 ) {
+    var stackedSiteFeed by remember { mutableStateOf<String?>(null) }
+    val activeStackedEntry = remember(stackedSiteFeed, groupedSections) {
+        stackedSiteFeed?.let { target ->
+            groupedSections.firstOrNull { it.key == target }
+        }
+    }
+
+    BackHandler(enabled = activeStackedEntry != null) {
+        stackedSiteFeed = null
+    }
+
+    if (activeStackedEntry != null) {
+        val site = activeStackedEntry.key
+        val siteItems = activeStackedEntry.value
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 16.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = shortHostLabel(site),
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = WarmIvory,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${siteItems.size} video(s)",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = WarmMuted
+                    )
+                }
+                IconButton(
+                    onClick = { stackedSiteFeed = null },
+                    modifier = Modifier
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(EspressoChip)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Back to Feeds",
+                        tint = AmberGold
+                    )
+                }
+            }
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .weight(1f),
+                contentPadding = PaddingValues(top = 6.dp, bottom = 180.dp),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                items(siteItems, key = { item -> "stacked_${site}_${item.second.url}" }) { pair ->
+                    val media = pair.second
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(EspressoCard)
+                            .clickable { onPlayMedia(site, media) }
+                            .padding(10.dp)
+                    ) {
+                        MediaThumbnailBox(
+                            mediaUrl = media.url,
+                            typeLabel = media.type.name,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .aspectRatio(16f / 9f)
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = media.title.ifBlank { media.sourceTag },
+                                style = MaterialTheme.typography.bodyMedium,
+                                fontWeight = FontWeight.Medium,
+                                color = WarmIvory,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(
+                                onClick = { onDownloadMedia(site, media) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.KeyboardArrowDown,
+                                    contentDescription = "Download Item",
+                                    tint = AmberGold
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return
+    }
+
     val density = LocalDensity.current
     val pullThresholdPx = with(density) { 84.dp.toPx() }
     var pullOffsetPx by remember { mutableFloatStateOf(0f) }
@@ -1220,16 +1327,16 @@ private fun FeedsTabContent(
                             }
                             Spacer(modifier = Modifier.width(10.dp))
                             Button(
-                                onClick = { onToggleSiteFocus(site) },
+                                onClick = { stackedSiteFeed = site },
                                 shape = RoundedCornerShape(22.dp),
                                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 8.dp),
                                 colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (focusedSite == site) AmberGold else EspressoChip,
-                                    contentColor = if (focusedSite == site) Color(0xFF140E04) else WarmIvory
+                                    containerColor = EspressoChip,
+                                    contentColor = AmberGold
                                 )
                             ) {
                                 Text(
-                                    text = if (focusedSite == site) "Showing Feed" else "Site Feed",
+                                    text = "Site Feed",
                                     style = MaterialTheme.typography.labelLarge
                                 )
                             }
@@ -1454,8 +1561,6 @@ private fun SettingsAndVaultTabContent(
     }
 
     if (openSiteFullscreen) {
-        val ctx = LocalContext.current
-        val coroutineScope = rememberCoroutineScope()
         val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
         Box(
@@ -1466,19 +1571,6 @@ private fun SettingsAndVaultTabContent(
             PersistentSiteWebViewer(
                 targetUrl = browserUrl,
                 onMediaIntercepted = {},
-                onLongPressDownloadUrl = { longUrl ->
-                    coroutineScope.launch(Dispatchers.IO) {
-                        val host = shortHostLabel(longUrl)
-                        val item = SniffedMedia(
-                            title = longUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Content" },
-                            url = longUrl,
-                            type = classifyMediaKind(longUrl),
-                            sourceTag = "Long Press",
-                            sourcePageUrl = browserUrl
-                        )
-                        downloadAnyContentToAppStorage(ctx, host, item)
-                    }
-                },
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = topPad + 52.dp)
@@ -1713,7 +1805,6 @@ private fun SettingsAndVaultTabContent(
 private fun PersistentSiteWebViewer(
     targetUrl: String,
     onMediaIntercepted: (String) -> Unit,
-    onLongPressDownloadUrl: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1737,17 +1828,6 @@ private fun PersistentSiteWebViewer(
             }
 
             webChromeClient = WebChromeClient()
-            setOnLongClickListener { view ->
-                val wv = view as? WebView ?: return@setOnLongClickListener false
-                val hit = wv.hitTestResult
-                val candidate = hit.extra?.trim().orEmpty()
-                if (candidate.isNotBlank() && hit.type != WebView.HitTestResult.UNKNOWN_TYPE) {
-                    onLongPressDownloadUrl(candidate)
-                    true
-                } else {
-                    false
-                }
-            }
             webViewClient = object : WebViewClient() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
