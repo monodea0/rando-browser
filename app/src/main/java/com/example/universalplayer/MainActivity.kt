@@ -108,8 +108,13 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import android.widget.MediaController
-import android.widget.VideoView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -187,23 +192,83 @@ private object AppSessionHolder {
     val offlineDownloads = mutableStateMapOf<String, String>()
 
     var currentMediaUrl: String? = null
-    var lastPositionMs: Int = 0
-    var shouldAutoPlay: Boolean = true
+    var savedPositionMs: Long = 0L
 
-    fun pauseActiveVideo() {
-        // Handled cleanly by active VideoView lifecycle
+    @Volatile
+    private var sharedExoPlayer: ExoPlayer? = null
+
+    fun getOrCreateExoPlayer(context: Context): ExoPlayer {
+        val existing = sharedExoPlayer
+        if (existing != null) return existing
+        return ExoPlayer.Builder(context.applicationContext).build().apply {
+            playWhenReady = true
+            addListener(object : Player.Listener {
+                override fun onPlayerError(error: PlaybackException) {
+                    // Prevent unhandled playback errors from crashing across rotation or stream changes
+                }
+            })
+            sharedExoPlayer = this
+        }
+    }
+
+    fun bindMedia(context: Context, uri: Uri) {
+        val player = getOrCreateExoPlayer(context)
+        val uriStr = uri.toString()
+        runCatching {
+            val currentStr = player.currentMediaItem?.localConfiguration?.uri?.toString()
+            if (currentMediaUrl != uriStr || currentStr != uriStr) {
+                val seekTarget = if (currentMediaUrl == uriStr && savedPositionMs > 0L) savedPositionMs else 0L
+                currentMediaUrl = uriStr
+                player.setMediaItem(MediaItem.fromUri(uri))
+                player.prepare()
+                if (seekTarget > 0L) {
+                    player.seekTo(seekTarget)
+                }
+            } else if (savedPositionMs > 0L && kotlin.math.abs(player.currentPosition - savedPositionMs) > 1500L) {
+                player.seekTo(savedPositionMs)
+            }
+            player.playWhenReady = true
+        }
+    }
+
+    fun capturePosition() {
+        runCatching {
+            val p = sharedExoPlayer ?: return
+            val pos = p.currentPosition
+            if (pos > 0L) {
+                savedPositionMs = pos
+            }
+        }
     }
 
     fun stopAndClearVideo() {
         currentMediaUrl = null
-        lastPositionMs = 0
-        shouldAutoPlay = false
+        savedPositionMs = 0L
         activeMedia = null
+        runCatching {
+            sharedExoPlayer?.stop()
+            sharedExoPlayer?.clearMediaItems()
+        }
+    }
+
+    fun applyOrientationForMode(context: Context, isFullscreen: Boolean) {
+        val activity = context as? ComponentActivity ?: return
+        runCatching {
+            activity.requestedOrientation = if (isFullscreen) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
     }
 
     fun releasePlayer() {
         currentMediaUrl = null
-        lastPositionMs = 0
+        savedPositionMs = 0L
+        runCatching {
+            sharedExoPlayer?.release()
+        }
+        sharedExoPlayer = null
     }
 }
 
@@ -242,6 +307,7 @@ class MainActivity : ComponentActivity() {
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
+@OptIn(UnstableApi::class)
 @Composable
 fun UniversalPlayerApp() {
     val context = LocalContext.current
@@ -327,18 +393,19 @@ fun UniversalPlayerApp() {
 
 
 
-    LaunchedEffect(activeMedia?.url) {
+    LaunchedEffect(activeMedia?.url, offlineDownloads[activeMedia?.url]) {
         val media = activeMedia
         if (media != null) {
-            if (AppSessionHolder.currentMediaUrl != media.url) {
-                AppSessionHolder.currentMediaUrl = media.url
-                AppSessionHolder.lastPositionMs = 0
+            val localPath = offlineDownloads[media.url]
+            val targetUri = if (localPath != null && File(localPath).exists()) {
+                Uri.fromFile(File(localPath))
+            } else {
+                Uri.parse(media.url)
             }
-            AppSessionHolder.shouldAutoPlay = true
+            AppSessionHolder.bindMedia(context, targetUri)
         } else {
-            AppSessionHolder.currentMediaUrl = null
-            AppSessionHolder.lastPositionMs = 0
-            AppSessionHolder.shouldAutoPlay = false
+            AppSessionHolder.capturePosition()
+            runCatching { AppSessionHolder.getOrCreateExoPlayer(context).pause() }
         }
     }
 
@@ -587,9 +654,14 @@ fun UniversalPlayerApp() {
                         isDownloaded = offlineDownloads.containsKey(currentMedia.url),
                         isFullscreen = isFs,
                         recommendations = recommendations,
-                        onMinimize = { playerMode = PlayerMode.MINI },
+                        onMinimize = {
+                            AppSessionHolder.applyOrientationForMode(context, false)
+                            playerMode = PlayerMode.MINI
+                        },
                         onToggleFullscreen = {
-                            playerMode = if (isFs) PlayerMode.NORMAL else PlayerMode.FULLSCREEN
+                            val nextFs = !isFs
+                            AppSessionHolder.applyOrientationForMode(context, nextFs)
+                            playerMode = if (nextFs) PlayerMode.FULLSCREEN else PlayerMode.NORMAL
                         },
                         onDownload = {
                             downloadMediaOffline(activeSite.ifBlank { shortHostLabel(currentMedia.url) }, currentMedia)
@@ -737,6 +809,7 @@ private fun MovableMiniVideoWindow(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun NativeMediaVideoSurface(
     uri: Uri,
@@ -744,66 +817,41 @@ private fun NativeMediaVideoSurface(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    var boundUriStr by remember { mutableStateOf("") }
-    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    var playerViewRef by remember { mutableStateOf<PlayerView?>(null) }
 
     DisposableEffect(Unit) {
         onDispose {
-            val vv = videoViewRef
-            if (vv != null) {
-                runCatching {
-                    val pos = vv.currentPosition
-                    if (pos > 0) {
-                        AppSessionHolder.lastPositionMs = pos
-                    }
-                    vv.stopPlayback()
-                }
+            AppSessionHolder.capturePosition()
+            val pv = playerViewRef
+            if (pv != null) {
+                runCatching { pv.player = null }
             }
         }
     }
 
     AndroidView(
         factory = { ctx ->
-            VideoView(ctx).apply {
-                videoViewRef = this
+            val exo = AppSessionHolder.getOrCreateExoPlayer(ctx)
+            AppSessionHolder.bindMedia(ctx, uri)
+            PlayerView(ctx).apply {
+                playerViewRef = this
                 layoutParams = ViewGroup.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT
                 )
-                if (showControls) {
-                    val mc = MediaController(ctx)
-                    mc.setAnchorView(this)
-                    setMediaController(mc)
-                }
-                setOnPreparedListener { mp ->
-                    mp.isLooping = false
-                    val resumePos = AppSessionHolder.lastPositionMs
-                    if (resumePos > 0) {
-                        mp.seekTo(resumePos)
-                    }
-                    if (AppSessionHolder.shouldAutoPlay) {
-                        mp.start()
-                    }
-                }
-                setOnErrorListener { _, _, _ -> true }
+                useController = showControls
+                resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                player = exo
             }
         },
         update = { view ->
-            videoViewRef = view
-            val uriStr = uri.toString()
-            if (boundUriStr != uriStr) {
-                boundUriStr = uriStr
-                runCatching {
-                    view.setVideoURI(uri)
-                }
-            } else if (!view.isPlaying && AppSessionHolder.shouldAutoPlay) {
-                runCatching {
-                    val pos = AppSessionHolder.lastPositionMs
-                    if (pos > 0) {
-                        view.seekTo(pos)
-                    }
-                    view.start()
-                }
+            playerViewRef = view
+            val exo = AppSessionHolder.getOrCreateExoPlayer(context)
+            AppSessionHolder.bindMedia(context, uri)
+            view.useController = showControls
+            view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+            if (view.player !== exo) {
+                runCatching { view.player = exo }
             }
         },
         modifier = modifier
@@ -833,14 +881,20 @@ private fun YouTubeNormalWatchScreen(
         val controller = window?.let {
             runCatching { WindowCompat.getInsetsController(it, it.decorView) }.getOrNull()
         }
+        AppSessionHolder.applyOrientationForMode(context, isFullscreen)
         if (isFullscreen) {
             runCatching {
                 controller?.systemBarsBehavior =
                     WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller?.hide(WindowInsetsCompat.Type.systemBars())
             }
+        } else {
+            runCatching {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
         }
         onDispose {
+            AppSessionHolder.capturePosition()
             if (isFullscreen) {
                 runCatching {
                     controller?.show(WindowInsetsCompat.Type.systemBars())
