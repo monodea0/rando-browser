@@ -255,7 +255,7 @@ internal object AppSessionHolder {
         val activity = context as? ComponentActivity ?: return
         runCatching {
             activity.requestedOrientation = if (isFullscreen) {
-                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
             } else {
                 ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
