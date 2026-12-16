@@ -559,7 +559,6 @@ fun UniversalPlayerApp() {
             when (playerMode) {
                 PlayerMode.MINI -> {
                     MovableMiniVideoWindow(
-                        exoPlayer = exoPlayer,
                         onExpand = { playerMode = PlayerMode.NORMAL },
                         onDismiss = {
                             AppSessionHolder.stopAndClearVideo()
