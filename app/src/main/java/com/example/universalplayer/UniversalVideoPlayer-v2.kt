@@ -313,25 +313,28 @@ fun UniversalVideoWatchScreen(
             )
 
             // Speed boost badge while long-pressing
-            AnimatedVisibility(
-                visible = isHoldingSpeedBoost,
-                enter = fadeIn(),
-                exit = fadeOut(),
+            Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
                     .padding(top = if (isFullscreen) 16.dp else statusTopPadding + 10.dp)
             ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = PlayerChip.copy(alpha = 0.92f)
+                androidx.compose.animation.AnimatedVisibility(
+                    visible = isHoldingSpeedBoost,
+                    enter = fadeIn(),
+                    exit = fadeOut()
                 ) {
-                    Text(
-                        text = "2.0x Speed",
-                        color = PlayerGold,
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = FontWeight.Bold,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = PlayerChip.copy(alpha = 0.92f)
+                    ) {
+                        Text(
+                            text = "2.0x Speed",
+                            color = PlayerGold,
+                            style = MaterialTheme.typography.labelLarge,
+                            fontWeight = FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 5.dp)
+                        )
+                    }
                 }
             }
 
