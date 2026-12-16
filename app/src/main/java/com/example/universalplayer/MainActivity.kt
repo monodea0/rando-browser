@@ -1768,9 +1768,9 @@ private fun PersistentSiteWebViewer(
                     currentLongPressCallback(hitExtra)
                     return@setOnLongClickListener true
                 }
-                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
+                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
                 wv.evaluateJavascript(js) { rawJson ->
-                    val cleaned = rawJson?.trim()?.removeSurrounding(""")?.replace("\/", "/")?.trim().orEmpty()
+                    val cleaned = rawJson?.trim()?.removeSurrounding("\"")?.replace("\\/", "/")?.trim().orEmpty()
                     if (cleaned.isNotBlank() && isDownloadableMediaContent(cleaned)) {
                         currentLongPressCallback(cleaned)
                     }
