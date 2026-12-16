@@ -17,6 +17,9 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -269,6 +272,17 @@ internal object AppSessionHolder {
             sharedExoPlayer?.release()
         }
         sharedExoPlayer = null
+    }
+
+    @Volatile
+    private var sharedGeckoRuntime: GeckoRuntime? = null
+
+    fun getOrCreateGeckoRuntime(context: Context): GeckoRuntime {
+        val existing = sharedGeckoRuntime
+        if (existing != null) return existing
+        return GeckoRuntime.create(context.applicationContext).also {
+            sharedGeckoRuntime = it
+        }
     }
 }
 
@@ -1413,7 +1427,7 @@ private fun SettingsAndVaultTabContent(
     var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://www.nasa.gov" }) }
     var manualCookies by remember { mutableStateOf("") }
     var openSiteFullscreen by remember { mutableStateOf(false) }
-    var webViewInstance by remember { mutableStateOf<WebView?>(null) }
+    var goBackAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var canWebViewGoBack by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeWebUrl, openWebTrigger) {
@@ -1452,10 +1466,8 @@ private fun SettingsAndVaultTabContent(
     }
 
     BackHandler(enabled = openSiteFullscreen) {
-        val wv = webViewInstance
-        if (wv != null && wv.canGoBack()) {
-            wv.goBack()
-            canWebViewGoBack = wv.canGoBack()
+        if (canWebViewGoBack && goBackAction != null) {
+            goBackAction?.invoke()
         } else {
             openSiteFullscreen = false
         }
@@ -1490,8 +1502,8 @@ private fun SettingsAndVaultTabContent(
                         }
                     }
                 },
-                onWebViewReady = { wv, canBack ->
-                    webViewInstance = wv
+                onWebViewReady = { goBackFn, canBack ->
+                    goBackAction = goBackFn
                     canWebViewGoBack = canBack
                 },
                 modifier = Modifier.fillMaxSize()
@@ -1735,93 +1747,94 @@ private fun PersistentSiteWebViewer(
     targetUrl: String,
     onMediaIntercepted: (String) -> Unit,
     onLongPressMediaDetected: (String) -> Unit = {},
-    onWebViewReady: (WebView, Boolean) -> Unit = { _, _ -> },
+    onWebViewReady: ((() -> Unit)?, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val currentLongPressCallback by androidx.compose.runtime.rememberUpdatedState(onLongPressMediaDetected)
     val currentWebViewReady by androidx.compose.runtime.rememberUpdatedState(onWebViewReady)
-    val webView = remember {
-        WebView(context).apply {
+    var canGoBackState by remember { mutableStateOf(false) }
+    var lastLoadedUrl by remember { mutableStateOf("") }
+
+    val runtime = remember(context) {
+        AppSessionHolder.getOrCreateGeckoRuntime(context)
+    }
+
+    val session = remember(runtime) {
+        GeckoSession().apply {
+            navigationDelegate = object : GeckoSession.NavigationDelegate {
+                override fun onCanGoBack(session: GeckoSession, canGoBack: Boolean) {
+                    canGoBackState = canGoBack
+                    currentWebViewReady({ session.goBack() }, canGoBack)
+                }
+
+                override fun onLocationChange(
+                    session: GeckoSession,
+                    url: String?,
+                    perms: MutableList<GeckoSession.PermissionDelegate.ContentPermission>,
+                    hasUserGesture: Boolean
+                ) {
+                    if (!url.isNullOrBlank()) {
+                        lastLoadedUrl = url
+                    }
+                }
+            }
+
+            contentDelegate = object : GeckoSession.ContentDelegate {
+                override fun onContextMenu(
+                    session: GeckoSession,
+                    screenX: Int,
+                    screenY: Int,
+                    contextElement: GeckoSession.ContentDelegate.ContextElement
+                ) {
+                    val candidate = (contextElement.srcUri ?: contextElement.linkUri).orEmpty().trim()
+                    if (candidate.isNotBlank() && isDownloadableMediaContent(candidate)) {
+                        currentLongPressCallback(candidate)
+                    }
+                }
+            }
+
+            open(runtime)
+        }
+    }
+
+    val geckoView = remember(context, session) {
+        GeckoView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
-            val cookieManager = CookieManager.getInstance()
-            cookieManager.setAcceptCookie(true)
-            cookieManager.setAcceptThirdPartyCookies(this, true)
-
-            settings.apply {
-                javaScriptEnabled = true
-                domStorageEnabled = true
-                mediaPlaybackRequiresUserGesture = false
-                userAgentString = DESKTOP_USER_AGENT
-                cacheMode = WebSettings.LOAD_DEFAULT
-                mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            }
-
-            webChromeClient = WebChromeClient()
-            setOnLongClickListener { view ->
-                val wv = view as? WebView ?: return@setOnLongClickListener false
-                val hitExtra = wv.hitTestResult.extra?.trim().orEmpty()
-                if (hitExtra.isNotBlank() && isDownloadableMediaContent(hitExtra)) {
-                    currentLongPressCallback(hitExtra)
-                    return@setOnLongClickListener true
-                }
-                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
-                wv.evaluateJavascript(js) { rawJson ->
-                    val cleaned = rawJson?.trim()?.removeSurrounding("\"")?.replace("\\/", "/")?.trim().orEmpty()
-                    if (cleaned.isNotBlank() && isDownloadableMediaContent(cleaned)) {
-                        currentLongPressCallback(cleaned)
-                    }
-                }
-                false
-            }
-            webViewClient = object : WebViewClient() {
-                override fun onPageFinished(view: WebView?, url: String?) {
-                    super.onPageFinished(view, url)
-                    CookieManager.getInstance().flush()
-                    val wv = view ?: this@apply
-                    currentWebViewReady(wv, wv.canGoBack())
-                }
-
-                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
-                    super.doUpdateVisitedHistory(view, url, isReload)
-                    val wv = view ?: this@apply
-                    currentWebViewReady(wv, wv.canGoBack())
-                }
-
-                override fun shouldOverrideUrlLoading(
-                    view: WebView?,
-                    request: WebResourceRequest?
-                ): Boolean {
-                    return false
-                }
-            }
+            setSession(session)
         }
     }
 
     LaunchedEffect(targetUrl) {
-        if (targetUrl.isNotBlank() && webView.url != targetUrl) {
-            webView.loadUrl(targetUrl)
+        val normalized = normalizeUrl(targetUrl)
+        if (normalized.isNotBlank() && normalized != lastLoadedUrl) {
+            lastLoadedUrl = normalized
+            session.loadUri(normalized)
         }
-        currentWebViewReady(webView, webView.canGoBack())
+        currentWebViewReady({ session.goBack() }, canGoBackState)
     }
 
-    DisposableEffect(Unit) {
+    DisposableEffect(session) {
         onDispose {
-            webView.stopLoading()
-            webView.destroy()
+            runCatching { session.close() }
         }
     }
 
     Box(modifier = modifier.fillMaxSize()) {
         AndroidView(
-            factory = { webView },
+            factory = { geckoView },
+            update = { view ->
+                if (view.session !== session) {
+                    view.setSession(session)
+                }
+            },
             modifier = Modifier.fillMaxSize()
         )
         IconButton(
-            onClick = { webView.reload() },
+            onClick = { session.reload() },
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(12.dp)
