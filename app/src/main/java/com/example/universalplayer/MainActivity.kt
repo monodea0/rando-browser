@@ -531,7 +531,7 @@ fun UniversalPlayerApp() {
                             if (target.isNotBlank()) {
                                 triggerSniff(target)
                             } else {
-                                triggerSniff("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
+                                triggerSniff("https://www.nasa.gov")
                             }
                         },
                         onPlayMedia = { site, media ->
@@ -1142,7 +1142,7 @@ private fun FeedsTabContent(
             ) {
                 Button(
                     onClick = {
-                        onQuickTestUrl("https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4")
+                        onQuickTestUrl("https://www.nasa.gov")
                     },
                     shape = RoundedCornerShape(22.dp),
                     colors = ButtonDefaults.buttonColors(
@@ -1408,10 +1408,13 @@ private fun SettingsAndVaultTabContent(
     onMediaIntercepted: (String) -> Unit,
     onLongPressMediaDownloaded: (String, SniffedMedia, String) -> Unit = { _, _, _ -> }
 ) {
+    val ctx = LocalContext.current
     var manualUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput) }
-    var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://example.com" }) }
+    var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://www.nasa.gov" }) }
     var manualCookies by remember { mutableStateOf("") }
     var openSiteFullscreen by remember { mutableStateOf(false) }
+    var webViewInstance by remember { mutableStateOf<WebView?>(null) }
+    var canWebViewGoBack by remember { mutableStateOf(false) }
 
     LaunchedEffect(activeWebUrl, openWebTrigger) {
         val target = activeWebUrl
@@ -1424,14 +1427,42 @@ private fun SettingsAndVaultTabContent(
         }
     }
 
+    DisposableEffect(openSiteFullscreen) {
+        val activity = ctx as? ComponentActivity
+        val window = activity?.window
+        val controller = window?.let {
+            runCatching { WindowCompat.getInsetsController(it, it.decorView) }.getOrNull()
+        }
+        if (openSiteFullscreen) {
+            runCatching {
+                controller?.systemBarsBehavior =
+                    WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                controller?.hide(WindowInsetsCompat.Type.systemBars())
+            }
+        } else {
+            runCatching {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+        onDispose {
+            runCatching {
+                controller?.show(WindowInsetsCompat.Type.systemBars())
+            }
+        }
+    }
+
     BackHandler(enabled = openSiteFullscreen) {
-        openSiteFullscreen = false
+        val wv = webViewInstance
+        if (wv != null && wv.canGoBack()) {
+            wv.goBack()
+            canWebViewGoBack = wv.canGoBack()
+        } else {
+            openSiteFullscreen = false
+        }
     }
 
     if (openSiteFullscreen) {
-        val ctx = LocalContext.current
         val coroutineScope = rememberCoroutineScope()
-        val topPad = WindowInsets.statusBars.asPaddingValues().calculateTopPadding()
 
         Box(
             modifier = Modifier
@@ -1459,38 +1490,29 @@ private fun SettingsAndVaultTabContent(
                         }
                     }
                 },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = topPad + 52.dp)
+                onWebViewReady = { wv, canBack ->
+                    webViewInstance = wv
+                    canWebViewGoBack = canBack
+                },
+                modifier = Modifier.fillMaxSize()
             )
 
-            Row(
+            IconButton(
+                onClick = { openSiteFullscreen = false },
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .background(EspressoCard)
-                    .padding(top = topPad + 6.dp, start = 14.dp, end = 10.dp, bottom = 6.dp),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 14.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(EspressoCard.copy(alpha = 0.78f))
+                    .border(1.dp, IslandBorder.copy(alpha = 0.7f), CircleShape)
             ) {
-                Text(
-                    text = shortHostLabel(browserUrl),
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = WarmIvory,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f)
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close Site",
+                    tint = AmberGold,
+                    modifier = Modifier.size(18.dp)
                 )
-                IconButton(
-                    onClick = { openSiteFullscreen = false },
-                    modifier = Modifier.size(36.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Close,
-                        contentDescription = "Close Site",
-                        tint = AmberGold
-                    )
-                }
             }
         }
         return
@@ -1577,6 +1599,25 @@ private fun SettingsAndVaultTabContent(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
+                    Button(
+                        onClick = {
+                            val normalized = normalizeUrl(manualUrl)
+                            if (normalized.isNotBlank()) {
+                                manualUrl = normalized
+                                onSaveCurrentSource(normalized, manualCookies.ifBlank { null })
+                                manualCookies = ""
+                            }
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoChip,
+                            contentColor = AmberGold
+                        )
+                    ) {
+                        Text("Save Source")
+                    }
+
                     Button(
                         onClick = {
                             val normalized = normalizeUrl(manualUrl)
@@ -1694,10 +1735,12 @@ private fun PersistentSiteWebViewer(
     targetUrl: String,
     onMediaIntercepted: (String) -> Unit,
     onLongPressMediaDetected: (String) -> Unit = {},
+    onWebViewReady: (WebView, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val currentLongPressCallback by androidx.compose.runtime.rememberUpdatedState(onLongPressMediaDetected)
+    val currentWebViewReady by androidx.compose.runtime.rememberUpdatedState(onWebViewReady)
     val webView = remember {
         WebView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -1725,9 +1768,9 @@ private fun PersistentSiteWebViewer(
                     currentLongPressCallback(hitExtra)
                     return@setOnLongClickListener true
                 }
-                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
+                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
                 wv.evaluateJavascript(js) { rawJson ->
-                    val cleaned = rawJson?.trim()?.removeSurrounding("\"")?.replace("\\/", "/")?.trim().orEmpty()
+                    val cleaned = rawJson?.trim()?.removeSurrounding(""")?.replace("\/", "/")?.trim().orEmpty()
                     if (cleaned.isNotBlank() && isDownloadableMediaContent(cleaned)) {
                         currentLongPressCallback(cleaned)
                     }
@@ -1738,6 +1781,14 @@ private fun PersistentSiteWebViewer(
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     CookieManager.getInstance().flush()
+                    val wv = view ?: this@apply
+                    currentWebViewReady(wv, wv.canGoBack())
+                }
+
+                override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                    super.doUpdateVisitedHistory(view, url, isReload)
+                    val wv = view ?: this@apply
+                    currentWebViewReady(wv, wv.canGoBack())
                 }
 
                 override fun shouldOverrideUrlLoading(
@@ -1754,6 +1805,7 @@ private fun PersistentSiteWebViewer(
         if (targetUrl.isNotBlank() && webView.url != targetUrl) {
             webView.loadUrl(targetUrl)
         }
+        currentWebViewReady(webView, webView.canGoBack())
     }
 
     DisposableEffect(Unit) {
