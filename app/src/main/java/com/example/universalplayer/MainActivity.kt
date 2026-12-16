@@ -178,7 +178,7 @@ data class StoredSourceProfile(
 )
 
 
-private object AppSessionHolder {
+internal object AppSessionHolder {
     var selectedTab: Int = 0
     var urlInput: String = ""
     var activeWebUrl: String? = null
@@ -1787,7 +1787,7 @@ private fun PersistentSiteWebViewer(
 }
 
 @Composable
-private fun MediaThumbnailBox(
+internal fun MediaThumbnailBox(
     mediaUrl: String,
     typeLabel: String,
     modifier: Modifier = Modifier
@@ -1866,7 +1866,7 @@ private fun normalizeUrl(raw: String): String {
     }
 }
 
-private fun shortHostLabel(urlOrHost: String): String {
+internal fun shortHostLabel(urlOrHost: String): String {
     return runCatching {
         val withScheme = if (urlOrHost.startsWith("http")) urlOrHost else "https://$urlOrHost"
         Uri.parse(withScheme).host?.removePrefix("www.") ?: urlOrHost
