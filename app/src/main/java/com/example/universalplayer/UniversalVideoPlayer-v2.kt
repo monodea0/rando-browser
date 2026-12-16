@@ -86,7 +86,7 @@ fun forceActivityOrientation(context: Context, isFullscreen: Boolean) {
     runCatching {
         // SCREEN_ORIENTATION_LANDSCAPE forces landscape directly even if system auto-rotate is off
         activity.requestedOrientation = if (isFullscreen) {
-            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
         }
