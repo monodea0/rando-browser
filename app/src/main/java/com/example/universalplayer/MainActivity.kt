@@ -108,11 +108,8 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.MediaItem
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.ui.AspectRatioFrameLayout
-import androidx.media3.ui.PlayerView
+import android.widget.MediaController
+import android.widget.VideoView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -189,23 +186,24 @@ private object AppSessionHolder {
     val discoveredItems = mutableStateListOf<Pair<String, SniffedMedia>>()
     val offlineDownloads = mutableStateMapOf<String, String>()
 
-    @Volatile
-    private var sharedPlayer: ExoPlayer? = null
+    var currentMediaUrl: String? = null
+    var lastPositionMs: Int = 0
+    var shouldAutoPlay: Boolean = true
 
-    fun getOrCreatePlayer(context: Context): ExoPlayer {
-        val existing = sharedPlayer
-        if (existing != null) return existing
-        return ExoPlayer.Builder(context.applicationContext).build().apply {
-            playWhenReady = true
-            sharedPlayer = this
-        }
+    fun pauseActiveVideo() {
+        // Handled cleanly by active VideoView lifecycle
+    }
+
+    fun stopAndClearVideo() {
+        currentMediaUrl = null
+        lastPositionMs = 0
+        shouldAutoPlay = false
+        activeMedia = null
     }
 
     fun releasePlayer() {
-        runCatching {
-            sharedPlayer?.release()
-        }
-        sharedPlayer = null
+        currentMediaUrl = null
+        lastPositionMs = 0
     }
 }
 
@@ -244,7 +242,6 @@ class MainActivity : ComponentActivity() {
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
-@OptIn(UnstableApi::class)
 @Composable
 fun UniversalPlayerApp() {
     val context = LocalContext.current
@@ -281,9 +278,7 @@ fun UniversalPlayerApp() {
         AppSessionHolder.openWebInSettingsTrigger = openWebInSettingsTrigger
     }
 
-    val exoPlayer = remember {
-        AppSessionHolder.getOrCreatePlayer(context)
-    }
+
 
     LaunchedEffect(Unit) {
         val rawSaved = prefs.getStringSet("stored_sources_v1", emptySet()).orEmpty()
@@ -335,22 +330,15 @@ fun UniversalPlayerApp() {
     LaunchedEffect(activeMedia?.url) {
         val media = activeMedia
         if (media != null) {
-            runCatching {
-                val localPath = offlineDownloads[media.url]
-                val targetUri = if (localPath != null && File(localPath).exists()) {
-                    Uri.fromFile(File(localPath))
-                } else {
-                    Uri.parse(media.url)
-                }
-                val currentUri = exoPlayer.currentMediaItem?.localConfiguration?.uri
-                if (currentUri != targetUri) {
-                    exoPlayer.setMediaItem(MediaItem.fromUri(targetUri))
-                    exoPlayer.prepare()
-                }
-                exoPlayer.playWhenReady = true
+            if (AppSessionHolder.currentMediaUrl != media.url) {
+                AppSessionHolder.currentMediaUrl = media.url
+                AppSessionHolder.lastPositionMs = 0
             }
+            AppSessionHolder.shouldAutoPlay = true
         } else {
-            runCatching { exoPlayer.pause() }
+            AppSessionHolder.currentMediaUrl = null
+            AppSessionHolder.lastPositionMs = 0
+            AppSessionHolder.shouldAutoPlay = false
         }
     }
 
@@ -547,6 +535,13 @@ fun UniversalPlayerApp() {
                                 discoveredItems.add(0, host to detected)
                                 statusText = "Captured stream from $host"
                             }
+                        },
+                        onLongPressMediaDownloaded = { host, item, savedPath ->
+                            offlineDownloads[item.url] = savedPath
+                            if (discoveredItems.none { pair -> pair.second.url == item.url }) {
+                                discoveredItems.add(0, host to item)
+                            }
+                            statusText = "Downloaded: ${item.title}"
                         }
                     )
                 }
@@ -567,7 +562,7 @@ fun UniversalPlayerApp() {
                         exoPlayer = exoPlayer,
                         onExpand = { playerMode = PlayerMode.NORMAL },
                         onDismiss = {
-                            exoPlayer.stop()
+                            AppSessionHolder.stopAndClearVideo()
                             activeMedia = null
                         }
                     )
@@ -578,8 +573,16 @@ fun UniversalPlayerApp() {
                     val recommendations = remember(discoveredItems.size, currentMedia.url) {
                         discoveredItems.filter { it.second.url != currentMedia.url }
                     }
+                    val resolvedPlayUri = remember(currentMedia.url, offlineDownloads[currentMedia.url]) {
+                        val localPath = offlineDownloads[currentMedia.url]
+                        if (localPath != null && File(localPath).exists()) {
+                            Uri.fromFile(File(localPath))
+                        } else {
+                            Uri.parse(currentMedia.url)
+                        }
+                    }
                     YouTubeNormalWatchScreen(
-                        exoPlayer = exoPlayer,
+                        playUri = resolvedPlayUri,
                         media = currentMedia,
                         site = activeSite,
                         isDownloaded = offlineDownloads.containsKey(currentMedia.url),
@@ -676,10 +679,8 @@ private fun SignatureFloatingIslandBar(
     }
 }
 
-@OptIn(UnstableApi::class)
 @Composable
 private fun MovableMiniVideoWindow(
-    exoPlayer: ExoPlayer,
     onExpand: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -724,27 +725,95 @@ private fun MovableMiniVideoWindow(
                     offsetY = (offsetY + dragAmount.y).coerceIn(marginPx, maxY)
                 }
             }
+            .clickable { onExpand() }
     ) {
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    player = exoPlayer
-                    useController = false
-                    resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                }
-            },
-            onRelease = { view -> view.player = null },
+        Icon(
+            imageVector = Icons.Rounded.PlayArrow,
+            contentDescription = "Expand Player",
+            tint = AmberGold,
             modifier = Modifier
-                .fillMaxSize()
-                .clickable { onExpand() }
+                .align(Alignment.Center)
+                .size(34.dp)
         )
     }
 }
 
-@OptIn(UnstableApi::class)
+@Composable
+private fun NativeMediaVideoSurface(
+    uri: Uri,
+    showControls: Boolean,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    var boundUriStr by remember { mutableStateOf("") }
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            val vv = videoViewRef
+            if (vv != null) {
+                runCatching {
+                    val pos = vv.currentPosition
+                    if (pos > 0) {
+                        AppSessionHolder.lastPositionMs = pos
+                    }
+                    vv.stopPlayback()
+                }
+            }
+        }
+    }
+
+    AndroidView(
+        factory = { ctx ->
+            VideoView(ctx).apply {
+                videoViewRef = this
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT
+                )
+                if (showControls) {
+                    val mc = MediaController(ctx)
+                    mc.setAnchorView(this)
+                    setMediaController(mc)
+                }
+                setOnPreparedListener { mp ->
+                    mp.isLooping = false
+                    val resumePos = AppSessionHolder.lastPositionMs
+                    if (resumePos > 0) {
+                        mp.seekTo(resumePos)
+                    }
+                    if (AppSessionHolder.shouldAutoPlay) {
+                        mp.start()
+                    }
+                }
+                setOnErrorListener { _, _, _ -> true }
+            }
+        },
+        update = { view ->
+            videoViewRef = view
+            val uriStr = uri.toString()
+            if (boundUriStr != uriStr) {
+                boundUriStr = uriStr
+                runCatching {
+                    view.setVideoURI(uri)
+                }
+            } else if (!view.isPlaying && AppSessionHolder.shouldAutoPlay) {
+                runCatching {
+                    val pos = AppSessionHolder.lastPositionMs
+                    if (pos > 0) {
+                        view.seekTo(pos)
+                    }
+                    view.start()
+                }
+            }
+        },
+        modifier = modifier
+    )
+}
+
 @Composable
 private fun YouTubeNormalWatchScreen(
-    exoPlayer: ExoPlayer,
+    playUri: Uri,
     media: SniffedMedia,
     site: String,
     isDownloaded: Boolean,
@@ -786,7 +855,6 @@ private fun YouTubeNormalWatchScreen(
             .fillMaxSize()
             .background(ObsidianCanvas)
     ) {
-        // Single continuous PlayerView across normal & fullscreen so rotation/surface swap never crashes
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -796,25 +864,9 @@ private fun YouTubeNormalWatchScreen(
                 )
                 .background(Color.Black)
         ) {
-            AndroidView(
-                factory = { ctx ->
-                    PlayerView(ctx).apply {
-                        player = exoPlayer
-                        useController = true
-                        resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                        layoutParams = ViewGroup.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.MATCH_PARENT
-                        )
-                    }
-                },
-                update = { view ->
-                    if (view.player !== exoPlayer) {
-                        view.player = exoPlayer
-                    }
-                    view.resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
-                },
-                onRelease = { view -> runCatching { view.player = null } },
+            NativeMediaVideoSurface(
+                uri = playUri,
+                showControls = true,
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(top = if (isFullscreen) 0.dp else statusTopPadding)
@@ -1595,7 +1647,8 @@ private fun SettingsAndVaultTabContent(
     onFetchSourceFeed: (StoredSourceProfile) -> Unit,
     onOpenSourceInWebView: (StoredSourceProfile) -> Unit,
     onDeleteSource: (StoredSourceProfile) -> Unit,
-    onMediaIntercepted: (String) -> Unit
+    onMediaIntercepted: (String) -> Unit,
+    onLongPressMediaDownloaded: (String, SniffedMedia, String) -> Unit = { _, _, _ -> }
 ) {
     var manualUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput) }
     var browserUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput.ifBlank { "https://example.com" }) }
@@ -1643,11 +1696,7 @@ private fun SettingsAndVaultTabContent(
                         val saved = downloadAnyContentToAppStorage(ctx, host, item)
                         if (saved != null) {
                             withContext(Dispatchers.Main) {
-                                offlineDownloads[item.url] = saved
-                                if (discoveredItems.none { pair -> pair.second.url == item.url }) {
-                                    discoveredItems.add(0, host to item)
-                                }
-                                statusText = "Downloaded: ${item.title}"
+                                onLongPressMediaDownloaded(host, item, saved)
                             }
                         }
                     }
@@ -1918,7 +1967,7 @@ private fun PersistentSiteWebViewer(
                     currentLongPressCallback(hitExtra)
                     return@setOnLongClickListener true
                 }
-                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
+                val js = "(function(){var els=document.querySelectorAll('video,audio,source,a');for(var i=0;i<els.length;i++){var s=els[i].currentSrc||els[i].src||els[i].href||'';if(/\\.(mp4|mp3|m3u8|webm|m4a|aac|ogg|wav|mov|mkv|flac)(\\?|$)/i.test(s))return s;}var m=document.querySelector('video,audio,source');return m?(m.currentSrc||m.src||''):'';})()"
                 wv.evaluateJavascript(js) { rawJson ->
                     val cleaned = rawJson?.trim()?.removeSurrounding("\"")?.replace("\\/", "/")?.trim().orEmpty()
                     if (cleaned.isNotBlank() && isDownloadableMediaContent(cleaned)) {
