@@ -121,6 +121,8 @@ import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import com.example.universalplayer.sniffer.MediaSniffer
+import com.example.universalplayer.sniffer.SniffedMedia as JavaSniffedMedia
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
@@ -885,33 +887,26 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
 
 private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
     return try {
-        val snifferClass = Class.forName("com.example.universalplayer.MediaSniffer")
-        val method = snifferClass.methods.firstOrNull { m ->
-            m.name == "sniff" && m.parameterTypes.size == 1 && m.parameterTypes[0] == String::class.java
-        } ?: return emptyList()
-
-        val rawResult = method.invoke(null, targetUrl) as? Iterable<*> ?: return emptyList()
-        rawResult.mapNotNull { element ->
-            if (element == null) return@mapNotNull null
-            if (element is SniffedMedia) return@mapNotNull element
-
-            val cls = element.javaClass
-            val extractedUrl = readStringProp(cls, element, "url", "getUrl", "mediaUrl", "getMediaUrl")
-                ?: return@mapNotNull null
-            val extractedTitle = readStringProp(cls, element, "title", "getTitle", "name", "getName")
-                ?: extractedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media Item" }
-            val extractedTag = readStringProp(cls, element, "sourceTag", "getSourceTag", "tag", "getTag")
-                ?: "MediaSniffer"
+        MediaSniffer().sniffUrl(targetUrl).map { item ->
             SniffedMedia(
-                title = extractedTitle,
-                url = extractedUrl,
-                type = classifyMediaKind(extractedUrl),
-                sourceTag = extractedTag,
+                title = item.title,
+                url = item.url,
+                type = mapJavaMediaType(item.type),
+                sourceTag = item.sourceTag,
                 sourcePageUrl = targetUrl
             )
         }
     } catch (_: Throwable) {
         emptyList()
+    }
+}
+
+private fun mapJavaMediaType(javaType: JavaSniffedMedia.MediaType): MediaKind {
+    return when (javaType) {
+        JavaSniffedMedia.MediaType.HLS,
+        JavaSniffedMedia.MediaType.DASH -> MediaKind.STREAM
+        JavaSniffedMedia.MediaType.AUDIO -> MediaKind.AUDIO
+        else -> MediaKind.VIDEO
     }
 }
 
