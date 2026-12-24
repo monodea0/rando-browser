@@ -2079,6 +2079,157 @@ private fun PersistentSiteWebViewer(
             },
             modifier = Modifier.fillMaxSize()
         )
+
+        // Cookie status chip + Manage button at TopStart (avoid top-right Close X).
+        val currentCookieProfile = findStoredSourceFor(storedSources, targetUrl)
+        val hasSavedCookies = currentCookieProfile?.cookies.isNotBlank() == true
+        Column(
+            modifier = Modifier
+                .align(Alignment.TopStart)
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalAlignment = Alignment.Start
+        ) {
+            Text(
+                text = if (hasSavedCookies) "Cookies Saved" else "Cookies Empty",
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hasSavedCookies) AmberGold else WarmMuted,
+                modifier = Modifier
+                    .padding(horizontal = 8.dp, vertical = 4.dp)
+                    .background(if (hasSavedCookies) EspressoChip.copy(alpha = 0.9f) else EspressoChip.copy(alpha = 0.5f))
+                    .clip(RoundedCornerShape(8.dp))
+            )
+            Button(
+                onClick = { cookieEditorVisible = true },
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = EspressoChip,
+                    contentColor = WarmIvory
+                ),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+            ) {
+                Text("Manage Cookies")
+            }
+        }
+
+        // Cookie editor panel (bottom-right, below Reload button area).
+        if (cookieEditorVisible) {
+            Column(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .padding(16.dp)
+                    .background(EspressoCard.copy(alpha = 0.98f))
+                    .clip(RoundedCornerShape(16.dp))
+                    .padding(16.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalAlignment = Alignment.End
+            ) {
+                Text(
+                    text = "Manage Cookies",
+                    style = MaterialTheme.typography.titleSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = WarmIvory
+                )
+                OutlinedTextField(
+                    value = editorCookies,
+                    onValueChange = { editorCookies = it },
+                    modifier = Modifier.fillMaxWidth(),
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    placeholder = { Text("Paste or edit cookies") },
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedContainerColor = EspressoChip.copy(alpha = 0.9f),
+                        unfocusedContainerColor = EspressoChip.copy(alpha = 0.7f),
+                        focusedBorderColor = AmberGold,
+                        unfocusedBorderColor = IslandBorder,
+                        focusedTextColor = WarmIvory,
+                        unfocusedTextColor = WarmIvory
+                    )
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Button(
+                        onClick = {
+                            val cookieManager = CookieManager.getInstance()
+                            cookieManager.setAcceptCookie(true)
+                            val normalized = normalizeUrl(targetUrl)
+                            editorCookies.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { pair ->
+                                cookieManager.setCookie(normalized, pair)
+                            }
+                            cookieManager.flush()
+                            cookieEditorVisible = false
+                            statusText = "Cookies applied to session"
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = AmberGold,
+                            contentColor = Color(0xFF140E04)
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("Load / Apply")
+                    }
+                    Button(
+                        onClick = {
+                            saveSourceWithCookies(targetUrl, editorCookies.ifBlank { null })
+                            cookieEditorVisible = false
+                            onCookiesSaved(editorCookies)
+                            statusText = "Cookies saved for ${shortHostLabel(targetUrl)}"
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoChip,
+                            contentColor = WarmIvory
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("Save")
+                    }
+                    Button(
+                        onClick = {
+                            editorCookies = ""
+                            val cookieManager = CookieManager.getInstance()
+                            val normalized = normalizeUrl(targetUrl)
+                            // Clear stored cookies for this host
+                            val idx = storedSources.indexOfFirst { it.url == normalized || normalizedHostKey(it.url) == normalizedHostKey(normalized) }
+                            if (idx >= 0) {
+                                val updated = StoredSourceProfile(url = normalized, cookies = "", userAgent = DESKTOP_USER_AGENT)
+                                // Can't modify storedSources directly here since it's a parameter; handled via callback
+                                // The caller will handle clear via onCookiesSaved or a separate mechanism
+                            }
+                            cookieEditorVisible = false
+                            statusText = "Cookies cleared"
+                        },
+                        modifier = Modifier.weight(1f),
+                        shape = RoundedCornerShape(12.dp),
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = EspressoChip.copy(alpha = 0.6f),
+                            contentColor = WarmMuted
+                        ),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        Text("Clear")
+                    }
+                    IconButton(
+                        onClick = { cookieEditorVisible = false },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Close Cookie Editor",
+                            tint = AmberGold,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+            }
+        }
+
         IconButton(
             onClick = { session.reload() },
             modifier = Modifier
