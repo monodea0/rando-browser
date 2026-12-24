@@ -2183,6 +2183,22 @@ internal fun shortHostLabel(urlOrHost: String): String {
     }.getOrDefault(urlOrHost)
 }
 
+/** Host-only key for cookie profile lookup. Falls back to the raw input if parsing fails. */
+private fun normalizedHostKey(url: String): String {
+    return runCatching {
+        val withScheme = if (url.startsWith("http")) url else "https://$url"
+        Uri.parse(withScheme).host?.removePrefix("www.") ?: url
+    }.getOrDefault(url)
+}
+
+/** Resolve a StoredSourceProfile for a URL: exact match first, then host-keyed fallback. */
+private fun findStoredSourceFor(storedSources: List<StoredSourceProfile>, url: String): StoredSourceProfile? {
+    val normalized = normalizeUrl(url)
+    if (normalized.isBlank()) return null
+    val hostKey = normalizedHostKey(normalized)
+    return storedSources.firstOrNull { it.url == normalized || normalizedHostKey(it.url) == hostKey }
+}
+
 private fun isDownloadableMediaContent(url: String): Boolean {
     val clean = url.substringBefore('?').lowercase()
     return isDirectMediaResource(clean) ||
