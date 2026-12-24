@@ -2204,7 +2204,7 @@ private fun isDirectMediaResource(url: String): Boolean {
         clean.endsWith(".aac")
 }
 
-private fun downloadAnyContentToAppStorage(context: Context, site: String, media: SniffedMedia): String? {
+private fun downloadAnyContentToAppStorage(context: Context, site: String, media: SniffedMedia, storedSources: List<StoredSourceProfile> = emptyList()): String? {
     val resolvedUrl = normalizeUrl(media.url)
     if (resolvedUrl.isBlank()) return null
     val referer = media.sourcePageUrl.ifBlank { media.url }
