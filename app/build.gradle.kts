@@ -18,6 +18,10 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
+
+        // Keep native libraries compressed inside the APK to reduce download size.
+        // Trade-off: slightly longer load time since .so files are not page-aligned for mmap.
+        extractNativeLibs = false
     }
 
     buildTypes {
