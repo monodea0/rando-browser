@@ -214,11 +214,24 @@ internal object AppSessionHolder {
     fun getOrCreateExoPlayer(context: Context): ExoPlayer {
         val existing = sharedExoPlayer
         if (existing != null) return existing
-        return ExoPlayer.Builder(context.applicationContext).build().apply {
+        val dataSourceFactory = DefaultHttpDataSourceFactory(context.applicationContext, "UniversalMediaSniffer",
+            null,
+            DefaultHttpDataSource.getDefaultConnectTimeoutMs(),
+            DefaultHttpDataSource.getDefaultReadTimeoutMs(),
+            mapOf("User-Agent" to DESKTOP_USER_AGENT, "Referer" to "")
+        )
+        return ExoPlayer.Builder(context.applicationContext)
+            .setDataSourceFactory(dataSourceFactory)
+            .build().apply {
             playWhenReady = true
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    // Prevent unhandled playback errors from crashing across rotation or stream changes
+                    val msg = error.message ?: "Playback failed"
+                    try {
+                        Toast.makeText(context.applicationContext, "Playback error: $msg", Toast.LENGTH_SHORT).show()
+                    } catch (_: Exception) {
+                        // Ignore if no valid context/window available
+                    }
                 }
             })
             sharedExoPlayer = this
