@@ -1081,9 +1081,9 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
     return combined.values.toList()
 }
 
-private fun runSnifferSafe(targetUrl: String): List<SniffedMedia> {
+private fun runSnifferSafe(targetUrl: String, referer: String, cookies: String, acceptLanguage: String): List<SniffedMedia> {
     return try {
-        MediaSniffer().sniffUrl(targetUrl).map { item ->
+        MediaSniffer().sniffUrl(targetUrl, referer, cookies, acceptLanguage).map { item ->
             SniffedMedia(
                 title = item.title,
                 url = item.url,
