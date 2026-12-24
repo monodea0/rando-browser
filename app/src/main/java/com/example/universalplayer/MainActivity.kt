@@ -1019,7 +1019,7 @@ private fun applyCookiesToManager(targetUrl: String, cookieHeader: String) {
     cookieManager.flush()
 }
 
-private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<SniffedMedia> {
+private fun sniffAllSources(targetUrl: String, cookies: String = "", referer: String = "", acceptLanguage: String = ""): List<SniffedMedia> {
     val combined = LinkedHashMap<String, SniffedMedia>()
 
     if (isDirectMediaResource(targetUrl)) {
@@ -1033,7 +1033,7 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
         )
     }
 
-    runSnifferSafe(targetUrl).forEach { item ->
+    runSnifferSafe(targetUrl, referer, cookies, acceptLanguage).forEach { item ->
         combined[item.url] = item.copy(sourcePageUrl = targetUrl)
     }
 
@@ -1043,6 +1043,12 @@ private fun sniffAllSources(targetUrl: String, cookies: String = ""): List<Sniff
             .timeout(12_000)
         if (cookies.isNotBlank()) {
             conn.header("Cookie", cookies)
+        }
+        if (referer.isNotBlank()) {
+            conn.header("Referer", referer)
+        }
+        if (acceptLanguage.isNotBlank()) {
+            conn.header("Accept-Language", acceptLanguage)
         }
         val doc = conn.get()
 
