@@ -125,7 +125,7 @@ fun NativeMediaVideoSurface(
         AndroidView(
             factory = { ctx ->
                 val exo = AppSessionHolder.getOrCreateExoPlayer(ctx)
-                AppSessionHolder.bindMedia(ctx, uri)
+                AppSessionHolder.bindMedia(ctx, uri, referer)
                 PlayerView(ctx).apply {
                     playerViewRef = this
                     layoutParams = ViewGroup.LayoutParams(
