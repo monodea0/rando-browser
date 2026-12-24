@@ -17,9 +17,14 @@ import android.webkit.WebResourceRequest
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
 import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
+import org.mozilla.geckoview.WebExtension.MessageDelegate
+import org.mozilla.geckoview.WebExtension.MessageSender
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
@@ -278,12 +283,68 @@ internal object AppSessionHolder {
 
     @Volatile
     private var sharedGeckoRuntime: GeckoRuntime? = null
+    @Volatile
+    private var snifferExtensionInstalled = false
 
     fun getOrCreateGeckoRuntime(context: Context): GeckoRuntime {
         val existing = sharedGeckoRuntime
         if (existing != null) return existing
-        return GeckoRuntime.create(context.applicationContext).also {
-            sharedGeckoRuntime = it
+        return GeckoRuntime.create(context.applicationContext).also { runtime ->
+            sharedGeckoRuntime = runtime
+            installMediaSnifferExtension(runtime)
+        }
+    }
+
+    private fun installMediaSnifferExtension(runtime: GeckoRuntime) {
+        if (snifferExtensionInstalled) return
+        snifferExtensionInstalled = true
+        runtime.webExtensionController.installBuiltIn(
+            "resource://android/assets/media_sniffer_ext/"
+        ).accept(
+            { extension: WebExtension ->
+                extension.setMessageDelegate(
+                    object : WebExtension.MessageDelegate {
+                        override fun onMessage(
+                            nativeApp: String,
+                            message: Any,
+                            sender: WebExtension.MessageSender
+                        ): GeckoResult<Any?> {
+                            if (nativeApp != "universalSniffer") {
+                                return GeckoResult.fromValue(null)
+                            }
+                            processWebExtensionMessage(message)
+                            return GeckoResult.fromValue(null)
+                        }
+                    },
+                    "universalSniffer"
+                )
+            },
+            { exception: Throwable -> }
+        )
+    }
+
+    private fun processWebExtensionMessage(message: Any) {
+        val obj = message as? JSONObject ?: return
+        val url = obj.optString("url", "")
+        val pageUrl = obj.optString("pageUrl", "")
+        val title = obj.optString("title", "")
+        if (url.isBlank()) return
+
+        val host = shortHostLabel(pageUrl.ifBlank { url })
+        val media = SniffedMedia(
+            title = title.ifBlank {
+                url.substringAfterLast('/')
+                    .substringBefore('?')
+                    .ifBlank { "Media" }
+            },
+            url = url,
+            type = classifyMediaKind(url),
+            sourceTag = "WebExtension Sniff",
+            sourcePageUrl = pageUrl
+        )
+
+        if (!discoveredItems.any { it.second.url == url }) {
+            discoveredItems.add(0, host to media)
         }
     }
 }
