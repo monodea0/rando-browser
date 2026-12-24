@@ -505,7 +505,7 @@ fun UniversalPlayerApp() {
             } else {
                 Uri.parse(media.url)
             }
-            AppSessionHolder.bindMedia(context, targetUri)
+            AppSessionHolder.bindMedia(context, targetUri, media.sourcePageUrl)
         } else {
             AppSessionHolder.capturePosition()
             runCatching { AppSessionHolder.getOrCreateExoPlayer(context).pause() }
