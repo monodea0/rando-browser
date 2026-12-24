@@ -30,11 +30,15 @@ browser.webRequest.onBeforeRequest.addListener(onBeforeRequest, {
 browser.runtime.onMessage.addListener((message, sender) => {
   try {
     if (message && message.url) {
-      browser.runtime.sendNativeMessage('universalSniffer', {
+      const payload = {
         url: message.url,
         pageUrl: message.pageUrl || (sender.tab ? sender.tab.url : '') || '',
         title: message.title || ''
-      });
+      };
+      if (message.kind === "video_page") {
+        payload.kind = "video_page";
+      }
+      browser.runtime.sendNativeMessage('universalSniffer', payload);
     }
   } catch (e) {}
 });
