@@ -23,13 +23,13 @@ jobs:
         with:
           gradle-version: '8.9'
 
-      - name: Build Debug APK
-        run: gradle assembleDebug --no-daemon --build-cache --stacktrace
+      - name: Build Release APK
+        run: gradle assembleRelease --no-daemon --build-cache --stacktrace
 
-      - name: Upload Debug APK
+      - name: Upload Release APK
         uses: actions/upload-artifact@v4
         with:
-          name: universal-player-debug
-          path: app/build/outputs/apk/debug/app-debug.apk
+          name: universal-player-release
+          path: app/build/outputs/apk/release/app-release.apk
           compression-level: 9
 
