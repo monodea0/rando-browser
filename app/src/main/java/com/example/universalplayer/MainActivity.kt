@@ -1978,13 +1978,18 @@ private fun PersistentSiteWebViewer(
     onMediaIntercepted: (String) -> Unit,
     onLongPressMediaDetected: (String) -> Unit = {},
     onWebViewReady: ((() -> Unit)?, Boolean) -> Unit = { _, _ -> },
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    storedSources: List<StoredSourceProfile> = emptyList(),
+    onCookiesSaved: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
     val currentLongPressCallback by androidx.compose.runtime.rememberUpdatedState(onLongPressMediaDetected)
     val currentWebViewReady by androidx.compose.runtime.rememberUpdatedState(onWebViewReady)
     var canGoBackState by remember { mutableStateOf(false) }
     var lastLoadedUrl by remember { mutableStateOf("") }
+    var cookieEditorVisible by remember { mutableStateOf(false) }
+    var editorCookies by remember { mutableStateOf("") }
+    var cookieStatus by remember { mutableStateOf("") }
 
     val runtime = remember(context) {
         AppSessionHolder.getOrCreateGeckoRuntime(context)
@@ -2047,9 +2052,20 @@ private fun PersistentSiteWebViewer(
         currentWebViewReady({ session.goBack() }, canGoBackState)
     }
 
-    DisposableEffect(session) {
+    // Capture live cookies before teardown / back-navigation so we don't lose them.
+    DisposableEffect(session, targetUrl, storedSources) {
         onDispose {
-            runCatching { session.close() }
+            runCatching {
+                val cookieManager = CookieManager.getInstance()
+                cookieManager.flush()
+                val normalized = normalizeUrl(targetUrl)
+                val liveCookies = cookieManager.getCookie(normalized).orEmpty()
+                if (liveCookies.isNotBlank()) {
+                    saveSourceWithCookies(normalized, liveCookies)
+                    onCookiesSaved(liveCookies)
+                }
+                session.close()
+            }
         }
     }
 
