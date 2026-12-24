@@ -529,7 +529,7 @@ fun UniversalPlayerApp() {
         val cookieManager = CookieManager.getInstance()
         cookieManager.flush()
         val capturedCookies = customCookies ?: (cookieManager.getCookie(normalized).orEmpty())
-        val existingIdx = storedSources.indexOfFirst { it.url == normalized }
+        val existingIdx = storedSources.indexOfFirst { it.url == normalized || normalizedHostKey(it.url) == normalizedHostKey(normalized) }
         val updated = StoredSourceProfile(
             url = normalized,
             cookies = capturedCookies,
