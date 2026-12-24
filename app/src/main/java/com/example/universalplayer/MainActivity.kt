@@ -554,7 +554,9 @@ fun UniversalPlayerApp() {
             } else {
                 Uri.parse(media.url)
             }
-            AppSessionHolder.bindMedia(context, targetUri, media.sourcePageUrl)
+            AppSessionHolder.bindMedia(context, targetUri, media.sourcePageUrl,
+                storedSources.firstOrNull { it.url == media.sourcePageUrl || it.url == media.url }?.cookies.orEmpty(),
+                "en-US,en;q=0.9")
         } else {
             AppSessionHolder.capturePosition()
             runCatching { AppSessionHolder.getOrCreateExoPlayer(context).pause() }
