@@ -95,11 +95,55 @@ public class MediaSniffer {
         }
     }
 
+    private String cleanUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return null;
+        }
+        String cleaned = url.trim();
+        // Unescape JSON-style slashes and entities commonly found in raw HTML/JS
+        cleaned = cleaned.replace("\\/", "/");
+        cleaned = cleaned.replace("\\u0026", "&");
+        // Trim trailing quotes, brackets, backslashes, whitespace
+        cleaned = cleaned.replaceAll("['\"\\\\<>]+$", "").trim();
+        if (cleaned.isEmpty()) {
+            return null;
+        }
+        String lower = cleaned.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("blob:") || lower.startsWith("data:")) {
+            return null;
+        }
+        return cleaned;
+    }
+
+    private boolean isValidMediaUrl(String url) {
+        if (url == null || url.isEmpty()) {
+            return false;
+        }
+        String lower = url.toLowerCase(Locale.ROOT);
+        String path = lower.split("\\?")[0].split("#")[0];
+        // Reject non-media asset extensions
+        if (path.endsWith(".js") || path.endsWith(".css") || path.endsWith(".json")
+                || path.endsWith(".html") || path.endsWith(".htm")
+                || path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg")
+                || path.endsWith(".webp") || path.endsWith(".svg") || path.endsWith(".gif")
+                || path.endsWith(".woff") || path.endsWith(".woff2") || path.endsWith(".ttf")
+                || path.endsWith(".otf") || path.endsWith(".xml")) {
+            return false;
+        }
+        // Must look like a media/resource URL
+        return path.contains(".") && (path.endsWith(".m3u8") || path.endsWith(".mpd")
+                || path.endsWith(".mp4") || path.endsWith(".webm") || path.endsWith(".m4v")
+                || path.endsWith(".mp3") || path.endsWith(".m4a") || path.endsWith(".aac")
+                || path.endsWith(".ogg") || path.endsWith(".wav") || path.endsWith(".ts")
+                || lower.contains("manifest") || lower.contains("playlist"));
+    }
+
     private void addItem(Map<String, SniffedMedia> map, String title, String url, String sourceTag) {
-        if (url == null || url.isEmpty() || map.containsKey(url)) {
+        String cleaned = cleanUrl(url);
+        if (cleaned == null || !isValidMediaUrl(cleaned) || map.containsKey(cleaned)) {
             return;
         }
-        map.put(url, new SniffedMedia(title, url, detectType(url), sourceTag));
+        map.put(cleaned, new SniffedMedia(title, cleaned, detectType(cleaned), sourceTag));
     }
 
     private boolean looksLikeMedia(String url) {
