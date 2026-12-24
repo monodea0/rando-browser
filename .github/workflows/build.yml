@@ -31,5 +31,5 @@ jobs:
         with:
           name: universal-player-debug
           path: app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 0
+          compression-level: 9
 
