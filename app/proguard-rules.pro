@@ -13,3 +13,8 @@
 
 # Sniffer & App
 -keep class com.example.universalplayer.sniffer.** { *; }
+
+# Desktop JVM / compile-only annotations referenced by transitive libraries
+-dontwarn java.beans.**
+-dontwarn org.yaml.snakeyaml.**
+-dontwarn org.jspecify.annotations.**
