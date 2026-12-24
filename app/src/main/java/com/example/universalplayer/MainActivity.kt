@@ -210,16 +210,23 @@ internal object AppSessionHolder {
 
     @Volatile
     private var sharedExoPlayer: ExoPlayer? = null
+    private val currentReferer = AtomicReference<String?>(null)
+
+    fun setReferer(referer: String?) {
+        currentReferer.set(referer)
+    }
 
     fun getOrCreateExoPlayer(context: Context): ExoPlayer {
         val existing = sharedExoPlayer
         if (existing != null) return existing
-        val dataSourceFactory = DefaultHttpDataSourceFactory(context.applicationContext, "UniversalMediaSniffer",
-            null,
-            DefaultHttpDataSource.getDefaultConnectTimeoutMs(),
-            DefaultHttpDataSource.getDefaultReadTimeoutMs(),
-            mapOf("User-Agent" to DESKTOP_USER_AGENT, "Referer" to "")
-        )
+        val dataSourceFactory = object : DefaultHttpDataSourceFactory(DESKTOP_USER_AGENT) {
+            override fun createDataSource(): HttpDataSource {
+                return super.createDataSource().apply {
+                    setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
+                    currentReferer.get()?.let { setRequestProperty("Referer", it) }
+                }
+            }
+        }
         return ExoPlayer.Builder(context.applicationContext)
             .setDataSourceFactory(dataSourceFactory)
             .build().apply {
