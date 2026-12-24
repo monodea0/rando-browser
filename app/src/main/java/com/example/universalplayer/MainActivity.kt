@@ -629,7 +629,8 @@ fun UniversalPlayerApp() {
         scope.launch {
             val savedPath = withContext(Dispatchers.IO) {
                 val referer = media.sourcePageUrl.ifBlank { media.url }
-                val storedCookies = storedSources.firstOrNull { it.url == referer || it.url == media.url }?.cookies.orEmpty()
+                val sourcesSnapshot = storedSources.toList()
+                val storedCookies = findStoredSourceFor(sourcesSnapshot, referer ?: media.url)?.cookies.orEmpty()
                 downloadToAppStorage(
                     context, site, media,
                     referer = referer,
