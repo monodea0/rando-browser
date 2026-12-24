@@ -301,8 +301,8 @@ internal object AppSessionHolder {
         runtime.webExtensionController.installBuiltIn(
             "resource://android/assets/media_sniffer_ext/"
         ).accept(
-            { extension: WebExtension ->
-                extension.setMessageDelegate(
+            { extension: WebExtension? ->
+                extension?.setMessageDelegate(
                     object : WebExtension.MessageDelegate {
                         override fun onMessage(
                             nativeApp: String,
@@ -319,7 +319,7 @@ internal object AppSessionHolder {
                     "universalSniffer"
                 )
             },
-            { exception: Throwable -> }
+            { exception: Throwable? -> }
         )
     }
 
