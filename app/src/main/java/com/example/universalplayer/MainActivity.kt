@@ -233,7 +233,7 @@ internal object AppSessionHolder {
             }
         }
         return ExoPlayer.Builder(context.applicationContext)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(wrappedFactory))
             .build().apply {
             playWhenReady = true
             addListener(object : Player.Listener {
