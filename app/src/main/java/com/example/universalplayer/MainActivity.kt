@@ -2193,16 +2193,8 @@ private fun PersistentSiteWebViewer(
                     Button(
                         onClick = {
                             editorCookies = ""
-                            val cookieManager = CookieManager.getInstance()
-                            val normalized = normalizeUrl(targetUrl)
-                            // Clear stored cookies for this host
-                            val idx = storedSources.indexOfFirst { it.url == normalized || normalizedHostKey(it.url) == normalizedHostKey(normalized) }
-                            if (idx >= 0) {
-                                val updated = StoredSourceProfile(url = normalized, cookies = "", userAgent = DESKTOP_USER_AGENT)
-                                // Can't modify storedSources directly here since it's a parameter; handled via callback
-                                // The caller will handle clear via onCookiesSaved or a separate mechanism
-                            }
                             cookieEditorVisible = false
+                            onCookiesSaved("")
                             statusText = "Cookies cleared"
                         },
                         modifier = Modifier.weight(1f),
