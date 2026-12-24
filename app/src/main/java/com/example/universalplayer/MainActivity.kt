@@ -572,7 +572,7 @@ fun UniversalPlayerApp() {
 
         scope.launch {
             val found: List<SniffedMedia> = withContext(Dispatchers.IO) {
-                sniffAllSources(normalized, overrideCookies)
+                sniffAllSources(normalized, overrideCookies, normalized, "en-US,en;q=0.9")
             }
             val host = shortHostLabel(normalized)
             var addedCount = 0
