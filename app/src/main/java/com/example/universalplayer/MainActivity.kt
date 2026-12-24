@@ -519,8 +519,16 @@ fun UniversalPlayerApp() {
             var addedCount = 0
             found.forEach { item: SniffedMedia ->
                 val enriched = if (item.sourcePageUrl.isBlank()) item.copy(sourcePageUrl = normalized) else item
-                if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == enriched.url }) {
-                    val entryPair: Pair<String, SniffedMedia> = host to enriched
+                val cleanUrl = cleanAndValidateUrl(enriched.url)
+                if (cleanUrl.isBlank()) return@forEach
+                val cleanItem = enriched.copy(url = cleanUrl)
+                val existingIdx = discoveredItems.indexOfFirst { existing: Pair<String, SniffedMedia> ->
+                    existing.first == host && existing.second.url == cleanUrl
+                }
+                if (existingIdx >= 0) {
+                    discoveredItems[existingIdx] = host to cleanItem
+                } else if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == cleanUrl }) {
+                    val entryPair: Pair<String, SniffedMedia> = host to cleanItem
                     discoveredItems.add(0, entryPair)
                     addedCount++
                 }
