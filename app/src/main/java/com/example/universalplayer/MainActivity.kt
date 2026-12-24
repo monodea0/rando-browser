@@ -118,6 +118,7 @@ import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import android.widget.Toast
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -238,7 +239,7 @@ internal object AppSessionHolder {
             playWhenReady = true
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    val msg = error.message ?: "Playback failed"
+                    val msg = "${error.errorCodeName}: ${error.cause?.localizedMessage ?: error.message}"
                     try {
                         Toast.makeText(context.applicationContext, "Playback error: $msg", Toast.LENGTH_SHORT).show()
                     } catch (_: Exception) {
@@ -254,12 +255,20 @@ internal object AppSessionHolder {
         setReferer(referer)
         val player = getOrCreateExoPlayer(context)
         val uriStr = uri.toString()
+        val lower = uriStr.lowercase()
+        val builder = MediaItem.Builder().setUri(uri)
+        if (lower.contains("m3u8") || lower.contains("hls")) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        } else if (lower.contains("mpd") || lower.contains("dash")) {
+            builder.setMimeType(MimeTypes.APPLICATION_MPD)
+        }
+        val mediaItem = builder.build()
         runCatching {
             val currentStr = player.currentMediaItem?.localConfiguration?.uri?.toString()
             if (currentMediaUrl != uriStr || currentStr != uriStr) {
                 val seekTarget = if (currentMediaUrl == uriStr && savedPositionMs > 0L) savedPositionMs else 0L
                 currentMediaUrl = uriStr
-                player.setMediaItem(MediaItem.fromUri(uri))
+                player.setMediaItem(mediaItem)
                 player.prepare()
                 if (seekTarget > 0L) {
                     player.seekTo(seekTarget)
@@ -355,10 +364,26 @@ internal object AppSessionHolder {
 
     private fun processWebExtensionMessage(message: Any) {
         val obj = message as? JSONObject ?: return
+        val kind = obj.optString("kind", "")
         val url = obj.optString("url", "")
         val pageUrl = obj.optString("pageUrl", "")
         val title = obj.optString("title", "")
         if (url.isBlank()) return
+
+        if (kind == "video_page") {
+            val host = shortHostLabel(pageUrl.ifBlank { url })
+            val media = SniffedMedia(
+                title = title.ifBlank { url.substringAfterLast('/').substringBefore('?').ifBlank { "Video Page" } },
+                url = url,
+                type = MediaKind.VIDEO,
+                sourceTag = "Video Page",
+                sourcePageUrl = pageUrl
+            )
+            if (!discoveredItems.any { it.second.url == url }) {
+                discoveredItems.add(0, host to media)
+            }
+            return
+        }
 
         val host = shortHostLabel(pageUrl.ifBlank { url })
         val media = SniffedMedia(
@@ -439,8 +464,12 @@ fun UniversalPlayerApp() {
     var activeSite by remember { mutableStateOf(AppSessionHolder.activeSite) }
     var playerMode by remember { mutableStateOf(AppSessionHolder.playerMode) }
     var openWebInSettingsTrigger by remember { mutableIntStateOf(AppSessionHolder.openWebInSettingsTrigger) }
+    var openVideoSiteFullscreen by remember { mutableStateOf(false) }
+    var videoSiteUrl by remember { mutableStateOf("") }
+    var videoGoBackAction by remember { mutableStateOf<(() -> Unit)?>(null) }
+    var videoCanGoBack by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab, urlInput, activeWebUrl, statusText, activeMedia, activeSite, playerMode, openWebInSettingsTrigger) {
+    LaunchedEffect(selectedTab, urlInput, activeWebUrl, statusText, activeMedia, activeSite, playerMode, openWebInSettingsTrigger, openVideoSiteFullscreen, videoSiteUrl, videoGoBackAction, videoCanGoBack) {
         AppSessionHolder.selectedTab = selectedTab
         AppSessionHolder.urlInput = urlInput
         AppSessionHolder.activeWebUrl = activeWebUrl
@@ -652,7 +681,13 @@ fun UniversalPlayerApp() {
                         onPlayMedia = { site, media ->
                             activeSite = site
                             activeMedia = media
-                            playerMode = PlayerMode.NORMAL
+                            if (media.sourceTag == "Video Page") {
+                                videoSiteUrl = media.sourcePageUrl.ifBlank { media.url }
+                                openVideoSiteFullscreen = true
+                                playerMode = PlayerMode.MINI
+                            } else {
+                                playerMode = PlayerMode.NORMAL
+                            }
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
@@ -668,7 +703,13 @@ fun UniversalPlayerApp() {
                         onPlayMedia = { site, media ->
                             activeSite = site
                             activeMedia = media
-                            playerMode = PlayerMode.NORMAL
+                            if (media.sourceTag == "Video Page") {
+                                videoSiteUrl = media.sourcePageUrl.ifBlank { media.url }
+                                openVideoSiteFullscreen = true
+                                playerMode = PlayerMode.MINI
+                            } else {
+                                playerMode = PlayerMode.NORMAL
+                            }
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
@@ -735,6 +776,62 @@ fun UniversalPlayerApp() {
             onSelectTab = { selectedTab = it },
             modifier = Modifier.align(Alignment.BottomCenter)
         )
+
+        if (openVideoSiteFullscreen && videoSiteUrl.isNotBlank()) {
+            PersistentSiteWebViewer(
+                targetUrl = videoSiteUrl,
+                onMediaIntercepted = { mediaUrl ->
+                    val pageUrl = videoSiteUrl
+                    val host = shortHostLabel(pageUrl)
+                    if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == mediaUrl }) {
+                        val detected = SniffedMedia(
+                            title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
+                            url = mediaUrl,
+                            type = classifyMediaKind(mediaUrl),
+                            sourceTag = "Video Page Stream",
+                            sourcePageUrl = pageUrl
+                        )
+                        discoveredItems.add(0, host to detected)
+                    }
+                },
+                onLongPressMediaDetected = { detectedUrl ->
+                    val host = shortHostLabel(videoSiteUrl)
+                    val item = SniffedMedia(
+                        title = detectedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Media" },
+                        url = detectedUrl,
+                        type = classifyMediaKind(detectedUrl),
+                        sourceTag = "Long Press Media",
+                        sourcePageUrl = videoSiteUrl
+                    )
+                    if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == item.url }) {
+                        discoveredItems.add(0, host to item)
+                    }
+                },
+                onWebViewReady = { goBackFn, canBack ->
+                    videoGoBackAction = goBackFn
+                    videoCanGoBack = canBack
+                },
+                modifier = Modifier.fillMaxSize()
+            )
+
+            IconButton(
+                onClick = { openVideoSiteFullscreen = false },
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(top = 14.dp, end = 14.dp)
+                    .size(36.dp)
+                    .clip(CircleShape)
+                    .background(EspressoCard.copy(alpha = 0.78f))
+                    .border(1.dp, IslandBorder.copy(alpha = 0.7f), CircleShape)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close Site",
+                    tint = AmberGold,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
 
         val currentMedia = activeMedia
         if (currentMedia != null) {
