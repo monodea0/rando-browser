@@ -213,9 +213,19 @@ internal object AppSessionHolder {
     @Volatile
     private var sharedExoPlayer: ExoPlayer? = null
     private val currentReferer = AtomicReference<String?>(null)
+    private val currentCookies = AtomicReference<String?>(null)
+    private val currentAcceptLanguage = AtomicReference<String?>(null)
 
     fun setReferer(referer: String?) {
         currentReferer.set(referer)
+    }
+
+    fun setCookies(cookies: String?) {
+        currentCookies.set(cookies)
+    }
+
+    fun setAcceptLanguage(acceptLanguage: String?) {
+        currentAcceptLanguage.set(acceptLanguage)
     }
 
     fun getOrCreateExoPlayer(context: Context): ExoPlayer {
@@ -227,9 +237,13 @@ internal object AppSessionHolder {
         val wrappedFactory = object : DataSource.Factory {
             override fun createDataSource(): DataSource {
                 val ref = currentReferer.get().orEmpty()
-                httpFactory.setDefaultRequestProperties(
-                    if (ref.isNotBlank()) mapOf<String, String>("Referer" to ref) else emptyMap<String, String>()
-                )
+                val ck = currentCookies.get().orEmpty()
+                val al = currentAcceptLanguage.get().orEmpty()
+                val props = mutableMapOf<String, String>()
+                if (ref.isNotBlank()) props["Referer"] = ref
+                if (ck.isNotBlank()) props["Cookie"] = ck
+                if (al.isNotBlank()) props["Accept-Language"] = al
+                httpFactory.setDefaultRequestProperties(props)
                 return httpFactory.createDataSource()
             }
         }
