@@ -246,7 +246,8 @@ internal object AppSessionHolder {
         }
     }
 
-    fun bindMedia(context: Context, uri: Uri) {
+    fun bindMedia(context: Context, uri: Uri, referer: String? = null) {
+        setReferer(referer)
         val player = getOrCreateExoPlayer(context)
         val uriStr = uri.toString()
         runCatching {
