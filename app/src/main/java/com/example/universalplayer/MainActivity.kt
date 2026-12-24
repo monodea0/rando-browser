@@ -2225,7 +2225,7 @@ private fun downloadAnyContentToAppStorage(context: Context, site: String, media
     val resolvedUrl = normalizeUrl(media.url)
     if (resolvedUrl.isBlank()) return null
     val referer = media.sourcePageUrl.ifBlank { media.url }
-    val storedCookies = storedSources.firstOrNull { it.url == referer || it.url == media.url }?.cookies.orEmpty()
+    val storedCookies = findStoredSourceFor(storedSources, referer)?.cookies.orEmpty()
     return downloadToAppStorage(
         context, site, media.copy(url = resolvedUrl),
         referer = referer,
