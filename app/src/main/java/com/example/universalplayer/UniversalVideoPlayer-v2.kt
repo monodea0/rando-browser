@@ -100,6 +100,7 @@ fun NativeMediaVideoSurface(
     showControls: Boolean,
     zoomScale: Float = 1f,
     panOffset: Offset = Offset.Zero,
+    referer: String? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
