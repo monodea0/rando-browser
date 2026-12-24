@@ -1995,6 +1995,22 @@ private fun normalizeUrl(raw: String): String {
     }
 }
 
+private fun cleanAndValidateUrl(url: String): String {
+    val trimmed = url.trim()
+        .replace("\\/", "/")
+        .replace("\\u0026", "&")
+        .replaceAll("['\"\\\\<>]+$", "")
+        .trim()
+    if (trimmed.isBlank()) return ""
+    val lower = trimmed.lowercase()
+    if (lower.startsWith("blob:") || lower.startsWith("data:")) return ""
+    val path = lower.substringBefore('?').substringBefore('#')
+    val nonMedia = listOf(".js", ".css", ".json", ".html", ".htm", ".png", ".jpg", ".jpeg",
+        ".webp", ".svg", ".gif", ".woff", ".woff2", ".ttf", ".otf", ".xml")
+    if (nonMedia.any { path.endsWith(it) }) return ""
+    return trimmed
+}
+
 internal fun shortHostLabel(urlOrHost: String): String {
     return runCatching {
         val withScheme = if (urlOrHost.startsWith("http")) urlOrHost else "https://$urlOrHost"
