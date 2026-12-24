@@ -220,16 +220,18 @@ internal object AppSessionHolder {
     fun getOrCreateExoPlayer(context: Context): ExoPlayer {
         val existing = sharedExoPlayer
         if (existing != null) return existing
-        val dataSourceFactory = object : DefaultHttpDataSourceFactory(DESKTOP_USER_AGENT) {
-            override fun createDataSource(): HttpDataSource {
-                return super.createDataSource().apply {
-                    setRequestProperty("User-Agent", DESKTOP_USER_AGENT)
-                    currentReferer.get()?.let { setRequestProperty("Referer", it) }
-                }
+        val httpFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(DESKTOP_USER_AGENT)
+            .setAllowCrossProtocolRedirects(true)
+        val dataSourceFactory = object : DataSource.Factory() {
+            override fun createDataSource(): DataSource {
+                val ref = currentReferer.get()
+                httpFactory.setDefaultRequestProperties(if (ref.isNotBlank()) mapOf("Referer" to ref) else emptyMap())
+                return httpFactory.createDataSource()
             }
         }
         return ExoPlayer.Builder(context.applicationContext)
-            .setDataSourceFactory(dataSourceFactory)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
             .build().apply {
             playWhenReady = true
             addListener(object : Player.Listener {
