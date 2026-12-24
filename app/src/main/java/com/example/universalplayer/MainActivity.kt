@@ -2034,7 +2034,7 @@ private fun cleanAndValidateUrl(url: String): String {
     val trimmed = url.trim()
         .replace("\\/", "/")
         .replace("\\u0026", "&")
-        .replaceAll("['\"\\\\<>]+$", "")
+        .replace(Regex("['\"\\\\<>]+$"), "")
         .trim()
     if (trimmed.isBlank()) return ""
     val lower = trimmed.lowercase()
