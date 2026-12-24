@@ -145,7 +145,7 @@ fun NativeMediaVideoSurface(
             update = { view ->
                 playerViewRef = view
                 val exo = AppSessionHolder.getOrCreateExoPlayer(context)
-                AppSessionHolder.bindMedia(context, uri)
+                AppSessionHolder.bindMedia(context, uri, referer)
                 view.useController = showControls
                 view.resizeMode = if (zoomScale > 1.02f) {
                     AspectRatioFrameLayout.RESIZE_MODE_ZOOM
