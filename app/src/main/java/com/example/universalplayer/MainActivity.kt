@@ -2201,16 +2201,25 @@ private fun downloadAnyContentToAppStorage(context: Context, site: String, media
     return downloadToAppStorage(context, site, media.copy(url = resolvedUrl))
 }
 
-private fun downloadToAppStorage(context: Context, site: String, media: SniffedMedia): String? {
+private fun downloadToAppStorage(context: Context, site: String, media: SniffedMedia, referer: String = "", cookies: String = "", acceptLanguage: String = ""): String? {
     return runCatching {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .build()
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(media.url)
             .header("User-Agent", DESKTOP_USER_AGENT)
-            .build()
+        if (referer.isNotBlank()) {
+            requestBuilder.header("Referer", referer)
+        }
+        if (cookies.isNotBlank()) {
+            requestBuilder.header("Cookie", cookies)
+        }
+        if (acceptLanguage.isNotBlank()) {
+            requestBuilder.header("Accept-Language", acceptLanguage)
+        }
+        val request = requestBuilder.build()
 
         client.newCall(request).execute().use { response ->
             if (!response.isSuccessful) return null
