@@ -2198,7 +2198,14 @@ private fun isDirectMediaResource(url: String): Boolean {
 private fun downloadAnyContentToAppStorage(context: Context, site: String, media: SniffedMedia): String? {
     val resolvedUrl = normalizeUrl(media.url)
     if (resolvedUrl.isBlank()) return null
-    return downloadToAppStorage(context, site, media.copy(url = resolvedUrl))
+    val referer = media.sourcePageUrl.ifBlank { media.url }
+    val storedCookies = storedSources.firstOrNull { it.url == referer || it.url == media.url }?.cookies.orEmpty()
+    return downloadToAppStorage(
+        context, site, media.copy(url = resolvedUrl),
+        referer = referer,
+        cookies = storedCookies,
+        acceptLanguage = "en-US,en;q=0.9"
+    )
 }
 
 private fun downloadToAppStorage(context: Context, site: String, media: SniffedMedia, referer: String = "", cookies: String = "", acceptLanguage: String = ""): String? {
