@@ -34,11 +34,20 @@ public class MediaSniffer {
                 .build();
     }
 
-    public List<SniffedMedia> sniffUrl(String targetUrl) throws IOException {
-        Request request = new Request.Builder()
+    public List<SniffedMedia> sniffUrl(String targetUrl, String referer, String cookies, String acceptLanguage) throws IOException {
+        Request.Builder requestBuilder = new Request.Builder()
                 .url(targetUrl)
-                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36")
-                .build();
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/128.0.0.0 Mobile Safari/537.36");
+        if (referer != null && !referer.isEmpty()) {
+            requestBuilder.header("Referer", referer);
+        }
+        if (cookies != null && !cookies.isEmpty()) {
+            requestBuilder.header("Cookie", cookies);
+        }
+        if (acceptLanguage != null && !acceptLanguage.isEmpty()) {
+            requestBuilder.header("Accept-Language", acceptLanguage);
+        }
+        Request request = requestBuilder.build();
 
         try (Response response = client.newCall(request).execute()) {
             if (!response.isSuccessful() || response.body() == null) {
