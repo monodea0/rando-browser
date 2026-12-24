@@ -555,7 +555,7 @@ fun UniversalPlayerApp() {
                 Uri.parse(media.url)
             }
             AppSessionHolder.bindMedia(context, targetUri, media.sourcePageUrl,
-                storedSources.firstOrNull { it.url == media.sourcePageUrl || it.url == media.url }?.cookies.orEmpty(),
+                findStoredSourceFor(storedSources.toList(), media.sourcePageUrl ?: media.url)?.cookies.orEmpty(),
                 "en-US,en;q=0.9")
         } else {
             AppSessionHolder.capturePosition()
