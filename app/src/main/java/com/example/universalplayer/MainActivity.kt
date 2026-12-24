@@ -265,8 +265,10 @@ internal object AppSessionHolder {
         }
     }
 
-    fun bindMedia(context: Context, uri: Uri, referer: String? = null) {
+    fun bindMedia(context: Context, uri: Uri, referer: String? = null, cookies: String = "", acceptLanguage: String = "") {
         setReferer(referer)
+        setCookies(if (cookies.isBlank()) null else cookies)
+        setAcceptLanguage(if (acceptLanguage.isBlank()) null else acceptLanguage)
         val player = getOrCreateExoPlayer(context)
         val uriStr = uri.toString()
         val lower = uriStr.lowercase()
