@@ -1113,6 +1113,13 @@ private fun FeedsTabContent(
                                 )
                             }
                         }
+                        Text(
+                            text = media.url.take(60),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = WarmMuted,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
