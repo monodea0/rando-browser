@@ -1723,7 +1723,7 @@ private fun SettingsAndVaultTabContent(
                             sourceTag = "Long Press Media",
                             sourcePageUrl = browserUrl
                         )
-                        val saved = downloadAnyContentToAppStorage(ctx, host, item)
+                        val saved = downloadAnyContentToAppStorage(ctx, host, item, storedSources)
                         if (saved != null) {
                             withContext(Dispatchers.Main) {
                                 onLongPressMediaDownloaded(host, item, saved)
