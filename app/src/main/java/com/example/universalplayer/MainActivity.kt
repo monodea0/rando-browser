@@ -628,7 +628,14 @@ fun UniversalPlayerApp() {
         statusText = "Downloading..."
         scope.launch {
             val savedPath = withContext(Dispatchers.IO) {
-                downloadToAppStorage(context, site, media)
+                val referer = media.sourcePageUrl.ifBlank { media.url }
+                val storedCookies = storedSources.firstOrNull { it.url == referer || it.url == media.url }?.cookies.orEmpty()
+                downloadToAppStorage(
+                    context, site, media,
+                    referer = referer,
+                    cookies = storedCookies,
+                    acceptLanguage = "en-US,en;q=0.9"
+                )
             }
             if (savedPath != null) {
                 offlineDownloads[media.url] = savedPath
