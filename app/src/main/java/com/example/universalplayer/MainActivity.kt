@@ -223,10 +223,12 @@ internal object AppSessionHolder {
         val httpFactory = DefaultHttpDataSource.Factory()
             .setUserAgent(DESKTOP_USER_AGENT)
             .setAllowCrossProtocolRedirects(true)
-        val dataSourceFactory = object : DataSource.Factory() {
+        val wrappedFactory = object : DataSource.Factory {
             override fun createDataSource(): DataSource {
-                val ref = currentReferer.get()
-                httpFactory.setDefaultRequestProperties(if (ref.isNotBlank()) mapOf("Referer" to ref) else emptyMap())
+                val ref = currentReferer.get().orEmpty()
+                httpFactory.setDefaultRequestProperties(
+                    if (ref.isNotBlank()) mapOf<String, String>("Referer" to ref) else emptyMap<String, String>()
+                )
                 return httpFactory.createDataSource()
             }
         }
