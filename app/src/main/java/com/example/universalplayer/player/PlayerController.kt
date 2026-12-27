@@ -22,6 +22,9 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.io.File
 import java.util.concurrent.atomic.AtomicReference
 
+private const val PLAYER_DEFAULT_UA =
+    "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
 enum class PlaybackFailureKind {
     NONE,
     EXPIRED_URL,
@@ -36,7 +39,7 @@ data class PlaybackRequest(
     val referer: String = "",
     val cookies: String = "",
     val acceptLanguage: String = "en-US,en;q=0.9",
-    val userAgent: String = DEFAULT_UA,
+    val userAgent: String = PLAYER_DEFAULT_UA,
     val resumePositionMs: Long = 0L
 )
 
@@ -77,19 +80,16 @@ class PlayerController(
 
     private val httpFactory: DefaultHttpDataSource.Factory by lazy {
         DefaultHttpDataSource.Factory()
-            .setUserAgent(DEFAULT_UA)
+            .setUserAgent(PLAYER_DEFAULT_UA)
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(25_000)
     }
 
     private val dataSourceFactory: DataSource.Factory by lazy {
-        val upstreamFactory = object : DataSource.Factory {
-            override fun createDataSource(): DataSource {
-                val headers = requestHeaders.get()
-                httpFactory.setDefaultRequestProperties(headers)
-                return httpFactory.createDataSource()
-            }
+        val upstreamFactory = DataSource.Factory {
+            httpFactory.setDefaultRequestProperties(requestHeaders.get())
+            httpFactory.createDataSource()
         }
         val activeCache = cache
         if (activeCache != null) {
@@ -105,10 +105,10 @@ class PlayerController(
     private val loadControl by lazy {
         DefaultLoadControl.Builder()
             .setBufferDurationsMs(
-                /* minBufferMs = */ 12_000,
-                /* maxBufferMs = */ 45_000,
-                /* bufferForPlaybackMs = */ 1_500,
-                /* bufferForPlaybackAfterRebufferMs = */ 3_000
+                12_000,
+                45_000,
+                1_500,
+                3_000
             )
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
@@ -270,7 +270,7 @@ class PlayerController(
         if (req.referer.isNotBlank()) props["Referer"] = req.referer
         if (req.cookies.isNotBlank()) props["Cookie"] = req.cookies
         if (req.acceptLanguage.isNotBlank()) props["Accept-Language"] = req.acceptLanguage
-        httpFactory.setUserAgent(req.userAgent.ifBlank { DEFAULT_UA })
+        httpFactory.setUserAgent(req.userAgent.ifBlank { PLAYER_DEFAULT_UA })
         requestHeaders.set(props)
     }
 
@@ -281,7 +281,6 @@ class PlayerController(
 
     companion object {
         const val MAX_SPEED_CAP = 3.0f
-        const val DEFAULT_UA =
-            "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+        const val DEFAULT_UA = PLAYER_DEFAULT_UA
     }
 }
