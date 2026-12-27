@@ -570,8 +570,7 @@ fun UniversalPlayerApp() {
         }
     }
 
-    val groupedSections: 
-        remember(discoveredItems.size, focusedSite) {
+    val groupedSections = remember(discoveredItems.size, focusedSite) {
             val grouped = discoveredItems.groupBy { it.first }
             val filtered = if (focusedSite != null && grouped.containsKey(focusedSite)) {
                 grouped.filterKeys { it == focusedSite }
@@ -1139,7 +1138,7 @@ private fun mapJavaMediaType(javaType: JavaSniffedMedia.MediaType): MediaKind {
 private fun FeedsTabContent(
     statusText: String,
     isSniffing: Boolean,
-        groupedSections: List>>>,
+    groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>>,
     onRefresh: () -> Unit,
     onPlayMedia: (String, SniffedMedia) -> Unit,
     onDownloadMedia: (String, SniffedMedia) -> Unit,
