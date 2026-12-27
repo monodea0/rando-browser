@@ -114,15 +114,13 @@ import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import com.example.universalplayer.sniffer.MediaSniffer
 import com.example.universalplayer.sniffer.SniffedMedia as JavaSniffedMedia
-import com.example.universalplayer.vault.CookieVaultManager
-import com.example.universalplayer.vault.VaultCookieEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.jsoup.Jsoup
 import org.json.JSONObject
+import org.jsoup.Jsoup
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoRuntime
 import org.mozilla.geckoview.GeckoSession
@@ -312,17 +310,6 @@ internal object AppSessionHolder {
         }
     }
 
-    fun applyOrientationForMode(context: Context, isFullscreen: Boolean) {
-        val activity = context as? ComponentActivity ?: return
-        runCatching {
-            activity.requestedOrientation = if (isFullscreen) {
-                ActivityInfo.SCREEN_ORIENTATION_USER_LANDSCAPE
-            } else {
-                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-            }
-        }
-    }
-
     fun releasePlayer() {
         currentMediaUrl = null
         savedPositionMs = 0L
@@ -451,6 +438,27 @@ class MainActivity : ComponentActivity() {
 private const val DESKTOP_USER_AGENT =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
 
+private fun snapshotCookiesSafe(targetUrl: String): String = runCatching {
+    val cm = CookieManager.getInstance()
+    cm.flush()
+    cm.getCookie(targetUrl).orEmpty().trim()
+}.getOrDefault("")
+
+private fun applyCookiesSafe(targetUrl: String, cookieHeader: String): Boolean {
+    val cleaned = cookieHeader.trim()
+    if (targetUrl.isBlank() || cleaned.isEmpty()) return false
+    return runCatching {
+        val cm = CookieManager.getInstance()
+        cm.setAcceptCookie(true)
+        cleaned.split(';')
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .forEach { pair -> cm.setCookie(targetUrl, pair) }
+        cm.flush()
+        true
+    }.getOrDefault(false)
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 fun UniversalPlayerApp() {
@@ -523,7 +531,7 @@ fun UniversalPlayerApp() {
     fun saveSourceWithCookies(targetUrl: String, customCookies: String? = null) {
         val normalized = normalizeUrl(targetUrl)
         if (normalized.isBlank()) return
-        val capturedCookies = customCookies ?: CookieVaultManager.snapshotFromCookieManager(normalized)
+        val capturedCookies = customCookies ?: snapshotCookiesSafe(normalized)
         val existingIdx = storedSources.indexOfFirst {
             it.url == normalized || normalizedHostKey(it.url) == normalizedHostKey(normalized)
         }
@@ -749,12 +757,12 @@ fun UniversalPlayerApp() {
                             statusText = "Saved source & cookies: ${shortHostLabel(rawUrl)}"
                         },
                         onFetchSourceFeed = { profile ->
-                            CookieVaultManager.applyToCookieManager(profile.url, profile.cookies)
+                            applyCookiesSafe(profile.url, profile.cookies)
                             selectedTab = 0
                             triggerSniff(profile.url, profile.cookies)
                         },
                         onOpenSourceInWebView = { profile ->
-                            CookieVaultManager.applyToCookieManager(profile.url, profile.cookies)
+                            applyCookiesSafe(profile.url, profile.cookies)
                             urlInput = profile.url
                             activeWebUrl = profile.url
                         },
@@ -1956,7 +1964,7 @@ private fun PersistentSiteWebViewer(
         onDispose {
             runCatching {
                 val normalized = normalizeUrl(targetUrl)
-                val liveCookies = CookieVaultManager.snapshotFromCookieManager(normalized)
+                val liveCookies = snapshotCookiesSafe(normalized)
                 if (liveCookies.isNotBlank()) {
                     currentSaveCookies(normalized, liveCookies)
                     onCookiesSaved(liveCookies)
@@ -1977,19 +1985,8 @@ private fun PersistentSiteWebViewer(
             modifier = Modifier.fillMaxSize()
         )
 
-        val vaultEntries = remember(storedSources) {
-            storedSources.map { src ->
-                VaultCookieEntry(
-                    hostKey = CookieVaultManager.hostKeyFor(src.url),
-                    sourceUrl = src.url,
-                    cookies = src.cookies,
-                    updatedAtMs = 0L
-                )
-            }
-        }
         val currentCookieProfile = findStoredSourceFor(storedSources, targetUrl)
-        val vaultEntry = CookieVaultManager.findEntry(vaultEntries, targetUrl)
-        val effectiveCookies = (currentCookieProfile?.cookies ?: vaultEntry?.cookies).orEmpty()
+        val effectiveCookies = currentCookieProfile?.cookies.orEmpty()
         val hasSavedCookies = effectiveCookies.isNotBlank()
 
         Column(
@@ -2065,7 +2062,7 @@ private fun PersistentSiteWebViewer(
                     Button(
                         onClick = {
                             val normalized = normalizeUrl(targetUrl)
-                            CookieVaultManager.applyToCookieManager(normalized, editorCookies)
+                            applyCookiesSafe(normalized, editorCookies)
                             cookieEditorVisible = false
                             currentStatusMessage("Cookies applied to session")
                         },
@@ -2237,7 +2234,12 @@ internal fun shortHostLabel(urlOrHost: String): String {
     }.getOrDefault(urlOrHost)
 }
 
-private fun normalizedHostKey(url: String): String = CookieVaultManager.hostKeyFor(url)
+private fun normalizedHostKey(url: String): String {
+    return runCatching {
+        val withScheme = if (url.startsWith("http")) url else "https://$url"
+        Uri.parse(withScheme).host?.removePrefix("www.")?.removePrefix("m.") ?: url
+    }.getOrDefault(url)
+}
 
 private fun findStoredSourceFor(storedSources: List<StoredSourceProfile>, url: String): StoredSourceProfile? {
     val normalized = normalizeUrl(url)
