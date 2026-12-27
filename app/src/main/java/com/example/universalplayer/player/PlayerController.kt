@@ -20,7 +20,6 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import java.io.File
-import java.util.concurrent.atomic.AtomicReference
 
 private const val PLAYER_DEFAULT_UA =
     "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
@@ -53,48 +52,59 @@ data class TrackOption(
 
 @UnstableApi
 class PlayerController(
-    private val context: Context,
+    context: Context,
     private val maxRetries: Int = 2,
     private val cacheMaxBytes: Long = 256L * 1024L * 1024L,
     private val onReSniffExpiredUrl: (suspend (PlaybackRequest) -> Uri?)? = null,
     private val onStatusEvent: ((String) -> Unit)? = null
 ) {
     private val appContext = context.applicationContext
-    private val currentRequest = AtomicReference<PlaybackRequest?>(null)
+    private val headerLock = Any()
+
+    @Volatile
+    private var currentRequest: PlaybackRequest? = null
+
+    @Volatile
+    private var requestHeaders: Map<String, String> = emptyMap()
+
+    @Volatile
+    private var currentUserAgent: String = PLAYER_DEFAULT_UA
 
     private var retryCount = 0
     private var reSniffUsedForCurrentMedia = false
     private var currentMediaKey: String? = null
     private var lockedSpeed: Float? = null
 
-    private val requestHeaders = AtomicReference>(emptyMap())
+    private var exoCache: SimpleCache? = null
 
-    private val cache: SimpleCache? by lazy {
-        runCatching {
+    private val dataSourceFactory: DataSource.Factory by lazy {
+        val upstreamFactory = DataSource.Factory {
+            val headersCopy: Map<String, String>
+            val uaCopy: String
+            synchronized(headerLock) {
+                headersCopy = requestHeaders
+                uaCopy = currentUserAgent
+            }
+            DefaultHttpDataSource.Factory()
+                .setUserAgent(uaCopy)
+                .setAllowCrossProtocolRedirects(true)
+                .setConnectTimeoutMs(15_000)
+                .setReadTimeoutMs(25_000)
+                .setDefaultRequestProperties(headersCopy)
+                .createDataSource()
+        }
+
+        val cache = runCatching {
             val cacheDir = File(appContext.cacheDir, "media3_exo_cache")
             if (!cacheDir.exists()) cacheDir.mkdirs()
             val dbProvider = StandaloneDatabaseProvider(appContext)
             SimpleCache(cacheDir, LeastRecentlyUsedCacheEvictor(cacheMaxBytes), dbProvider)
         }.getOrNull()
-    }
+        exoCache = cache
 
-    private val httpFactory: DefaultHttpDataSource.Factory by lazy {
-        DefaultHttpDataSource.Factory()
-            .setUserAgent(PLAYER_DEFAULT_UA)
-            .setAllowCrossProtocolRedirects(true)
-            .setConnectTimeoutMs(15_000)
-            .setReadTimeoutMs(25_000)
-    }
-
-    private val dataSourceFactory: DataSource.Factory by lazy {
-        val upstreamFactory = DataSource.Factory {
-            httpFactory.setDefaultRequestProperties(requestHeaders.get())
-            httpFactory.createDataSource()
-        }
-        val activeCache = cache
-        if (activeCache != null) {
+        if (cache != null) {
             CacheDataSource.Factory()
-                .setCache(activeCache)
+                .setCache(cache)
                 .setUpstreamDataSourceFactory(upstreamFactory)
                 .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         } else {
@@ -104,12 +114,7 @@ class PlayerController(
 
     private val loadControl by lazy {
         DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                12_000,
-                45_000,
-                1_500,
-                3_000
-            )
+            .setBufferDurationsMs(12_000, 45_000, 1_500, 3_000)
             .setPrioritizeTimeOverSizeThresholds(true)
             .build()
     }
@@ -144,7 +149,7 @@ class PlayerController(
             resetSpeedToNormal()
         }
 
-        currentRequest.set(request)
+        currentRequest = request
         updateHeaders(request)
 
         val lower = mediaKey.lowercase()
@@ -235,7 +240,7 @@ class PlayerController(
     }
 
     private fun handlePlaybackError(error: PlaybackException) {
-        val req = currentRequest.get() ?: return
+        val req = currentRequest ?: return
         val kind = classifyError(error)
         val resumePos = player.currentPosition.coerceAtLeast(req.resumePositionMs)
 
@@ -251,7 +256,7 @@ class PlayerController(
             )
         ) {
             retryCount += 1
-            onStatusEvent?.invoke("Retrying playback (${retryCount}/$maxRetries)...")
+            onStatusEvent?.invoke("Retrying playback ($retryCount/$maxRetries)...")
             bind(req.copy(resumePositionMs = resumePos))
             return
         }
@@ -260,7 +265,7 @@ class PlayerController(
     }
 
     fun applyReSniffedUri(freshUri: Uri) {
-        val req = currentRequest.get() ?: return
+        val req = currentRequest ?: return
         val resumePos = player.currentPosition.coerceAtLeast(req.resumePositionMs)
         bind(req.copy(uri = freshUri, resumePositionMs = resumePos))
     }
@@ -270,13 +275,16 @@ class PlayerController(
         if (req.referer.isNotBlank()) props["Referer"] = req.referer
         if (req.cookies.isNotBlank()) props["Cookie"] = req.cookies
         if (req.acceptLanguage.isNotBlank()) props["Accept-Language"] = req.acceptLanguage
-        httpFactory.setUserAgent(req.userAgent.ifBlank { PLAYER_DEFAULT_UA })
-        requestHeaders.set(props)
+        synchronized(headerLock) {
+            currentUserAgent = req.userAgent.ifBlank { PLAYER_DEFAULT_UA }
+            requestHeaders = props
+        }
     }
 
     fun release() {
         runCatching { player.release() }
-        runCatching { cache?.release() }
+        runCatching { exoCache?.release() }
+        exoCache = null
     }
 
     companion object {
