@@ -12,24 +12,11 @@ import android.os.Environment
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
-import android.webkit.WebChromeClient
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
-import org.json.JSONObject
-import org.mozilla.geckoview.GeckoResult
-import org.mozilla.geckoview.GeckoRuntime
-import org.mozilla.geckoview.GeckoSession
-import org.mozilla.geckoview.GeckoView
-import org.mozilla.geckoview.WebExtension
-import org.mozilla.geckoview.WebExtension.MessageDelegate
-import org.mozilla.geckoview.WebExtension.MessageSender
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -59,14 +46,12 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.ArrowForward
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -92,18 +77,18 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
 import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
@@ -111,12 +96,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.Velocity
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import android.widget.Toast
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
@@ -126,16 +111,23 @@ import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import com.example.universalplayer.sniffer.MediaSniffer
+import com.example.universalplayer.sniffer.SniffedMedia as JavaSniffedMedia
+import com.example.universalplayer.vault.CookieVaultManager
+import com.example.universalplayer.vault.VaultCookieEntry
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import com.example.universalplayer.sniffer.MediaSniffer
-import com.example.universalplayer.sniffer.SniffedMedia as JavaSniffedMedia
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.jsoup.Jsoup
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoResult
+import org.mozilla.geckoview.GeckoRuntime
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
 import java.io.File
 import java.io.FileOutputStream
 import java.util.concurrent.TimeUnit
@@ -193,7 +185,6 @@ data class StoredSourceProfile(
     val userAgent: String = DESKTOP_USER_AGENT
 )
 
-
 internal object AppSessionHolder {
     var selectedTab: Int = 0
     var urlInput: String = ""
@@ -250,22 +241,27 @@ internal object AppSessionHolder {
         return ExoPlayer.Builder(context.applicationContext)
             .setMediaSourceFactory(DefaultMediaSourceFactory(wrappedFactory))
             .build().apply {
-            playWhenReady = true
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    val msg = "${error.errorCodeName}: ${error.cause?.localizedMessage ?: error.message}"
-                    try {
-                        Toast.makeText(context.applicationContext, "Playback error: $msg", Toast.LENGTH_SHORT).show()
-                    } catch (_: Exception) {
-                        // Ignore if no valid context/window available
+                playWhenReady = true
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        val msg = "${error.errorCodeName}: ${error.cause?.localizedMessage ?: error.message}"
+                        try {
+                            Toast.makeText(context.applicationContext, "Playback error: $msg", Toast.LENGTH_SHORT).show()
+                        } catch (_: Exception) {
+                        }
                     }
-                }
-            })
-            sharedExoPlayer = this
-        }
+                })
+                sharedExoPlayer = this
+            }
     }
 
-    fun bindMedia(context: Context, uri: Uri, referer: String? = null, cookies: String = "", acceptLanguage: String = "") {
+    fun bindMedia(
+        context: Context,
+        uri: Uri,
+        referer: String? = null,
+        cookies: String = "",
+        acceptLanguage: String = ""
+    ) {
         setReferer(referer)
         setCookies(if (cookies.isBlank()) null else cookies)
         setAcceptLanguage(if (acceptLanguage.isBlank()) null else acceptLanguage)
@@ -374,7 +370,7 @@ internal object AppSessionHolder {
                     "universalSniffer"
                 )
             },
-            { exception: Throwable? -> }
+            { _: Throwable? -> }
         )
     }
 
@@ -485,7 +481,10 @@ fun UniversalPlayerApp() {
     var videoGoBackAction by remember { mutableStateOf<(() -> Unit)?>(null) }
     var videoCanGoBack by remember { mutableStateOf(false) }
 
-    LaunchedEffect(selectedTab, urlInput, activeWebUrl, statusText, activeMedia, activeSite, playerMode, openWebInSettingsTrigger, openVideoSiteFullscreen, videoSiteUrl, videoGoBackAction, videoCanGoBack) {
+    LaunchedEffect(
+        selectedTab, urlInput, activeWebUrl, statusText,
+        activeMedia, activeSite, playerMode, openWebInSettingsTrigger
+    ) {
         AppSessionHolder.selectedTab = selectedTab
         AppSessionHolder.urlInput = urlInput
         AppSessionHolder.activeWebUrl = activeWebUrl
@@ -495,8 +494,6 @@ fun UniversalPlayerApp() {
         AppSessionHolder.playerMode = playerMode
         AppSessionHolder.openWebInSettingsTrigger = openWebInSettingsTrigger
     }
-
-
 
     LaunchedEffect(Unit) {
         val rawSaved = prefs.getStringSet("stored_sources_v1", emptySet()).orEmpty()
@@ -526,10 +523,10 @@ fun UniversalPlayerApp() {
     fun saveSourceWithCookies(targetUrl: String, customCookies: String? = null) {
         val normalized = normalizeUrl(targetUrl)
         if (normalized.isBlank()) return
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.flush()
-        val capturedCookies = customCookies ?: (cookieManager.getCookie(normalized).orEmpty())
-        val existingIdx = storedSources.indexOfFirst { it.url == normalized || normalizedHostKey(it.url) == normalizedHostKey(normalized) }
+        val capturedCookies = customCookies ?: CookieVaultManager.snapshotFromCookieManager(normalized)
+        val existingIdx = storedSources.indexOfFirst {
+            it.url == normalized || normalizedHostKey(it.url) == normalizedHostKey(normalized)
+        }
         val updated = StoredSourceProfile(
             url = normalized,
             cookies = capturedCookies,
@@ -543,8 +540,6 @@ fun UniversalPlayerApp() {
         persistSources()
     }
 
-
-
     LaunchedEffect(activeMedia?.url, offlineDownloads[activeMedia?.url]) {
         val media = activeMedia
         if (media != null) {
@@ -554,25 +549,27 @@ fun UniversalPlayerApp() {
             } else {
                 Uri.parse(media.url)
             }
-            AppSessionHolder.bindMedia(context, targetUri, media.sourcePageUrl,
-                findStoredSourceFor(storedSources.toList(), media.sourcePageUrl ?: media.url)?.cookies.orEmpty(),
-                "en-US,en;q=0.9")
+            AppSessionHolder.bindMedia(
+                context = context,
+                uri = targetUri,
+                referer = media.sourcePageUrl,
+                cookies = findStoredSourceFor(storedSources.toList(), media.sourcePageUrl.ifBlank { media.url })?.cookies.orEmpty(),
+                acceptLanguage = "en-US,en;q=0.9"
+            )
         } else {
             AppSessionHolder.capturePosition()
             runCatching { AppSessionHolder.getOrCreateExoPlayer(context).pause() }
         }
     }
 
-    val groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>> =
+    val groupedSections: List>>> =
         remember(discoveredItems.size, focusedSite) {
-            val grouped: Map<String, List<Pair<String, SniffedMedia>>> =
-                discoveredItems.groupBy { entry: Pair<String, SniffedMedia> -> entry.first }
-            val filtered: Map<String, List<Pair<String, SniffedMedia>>> =
-                if (focusedSite != null && grouped.containsKey(focusedSite)) {
-                    grouped.filterKeys { key: String -> key == focusedSite }
-                } else {
-                    grouped
-                }
+            val grouped = discoveredItems.groupBy { it.first }
+            val filtered = if (focusedSite != null && grouped.containsKey(focusedSite)) {
+                grouped.filterKeys { it == focusedSite }
+            } else {
+                grouped
+            }
             filtered.entries.toList()
         }
 
@@ -589,24 +586,21 @@ fun UniversalPlayerApp() {
         }
 
         scope.launch {
-            val found: List<SniffedMedia> = withContext(Dispatchers.IO) {
+            val found = withContext(Dispatchers.IO) {
                 sniffAllSources(normalized, overrideCookies, normalized, "en-US,en;q=0.9")
             }
             val host = shortHostLabel(normalized)
             var addedCount = 0
-            found.forEach { item: SniffedMedia ->
+            found.forEach { item ->
                 val enriched = if (item.sourcePageUrl.isBlank()) item.copy(sourcePageUrl = normalized) else item
                 val cleanUrl = cleanAndValidateUrl(enriched.url)
                 if (cleanUrl.isBlank()) return@forEach
                 val cleanItem = enriched.copy(url = cleanUrl)
-                val existingIdx = discoveredItems.indexOfFirst { existing: Pair<String, SniffedMedia> ->
-                    existing.first == host && existing.second.url == cleanUrl
-                }
+                val existingIdx = discoveredItems.indexOfFirst { it.first == host && it.second.url == cleanUrl }
                 if (existingIdx >= 0) {
                     discoveredItems[existingIdx] = host to cleanItem
-                } else if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == cleanUrl }) {
-                    val entryPair: Pair<String, SniffedMedia> = host to cleanItem
-                    discoveredItems.add(0, entryPair)
+                } else if (discoveredItems.none { it.second.url == cleanUrl }) {
+                    discoveredItems.add(0, host to cleanItem)
                     addedCount++
                 }
             }
@@ -630,9 +624,11 @@ fun UniversalPlayerApp() {
             val savedPath = withContext(Dispatchers.IO) {
                 val referer = media.sourcePageUrl.ifBlank { media.url }
                 val sourcesSnapshot = storedSources.toList()
-                val storedCookies = findStoredSourceFor(sourcesSnapshot, referer ?: media.url)?.cookies.orEmpty()
+                val storedCookies = findStoredSourceFor(sourcesSnapshot, referer)?.cookies.orEmpty()
                 downloadToAppStorage(
-                    context, site, media,
+                    context = context,
+                    site = site,
+                    media = media,
                     referer = referer,
                     cookies = storedCookies,
                     acceptLanguage = "en-US,en;q=0.9"
@@ -684,7 +680,7 @@ fun UniversalPlayerApp() {
                         color = WarmIvory
                     )
                 }
-            },
+            }
         ) { innerPadding ->
             Box(
                 modifier = Modifier
@@ -698,11 +694,7 @@ fun UniversalPlayerApp() {
                         groupedSections = groupedSections,
                         onRefresh = {
                             val target = urlInput.ifBlank { activeWebUrl ?: "" }
-                            if (target.isNotBlank()) {
-                                triggerSniff(target)
-                            } else {
-                                triggerSniff("https://www.nasa.gov")
-                            }
+                            triggerSniff(target.ifBlank { "https://www.nasa.gov" })
                         },
                         onPlayMedia = { site, media ->
                             activeSite = site
@@ -757,12 +749,12 @@ fun UniversalPlayerApp() {
                             statusText = "Saved source & cookies: ${shortHostLabel(rawUrl)}"
                         },
                         onFetchSourceFeed = { profile ->
-                            applyCookiesToManager(profile.url, profile.cookies)
+                            CookieVaultManager.applyToCookieManager(profile.url, profile.cookies)
                             selectedTab = 0
                             triggerSniff(profile.url, profile.cookies)
                         },
                         onOpenSourceInWebView = { profile ->
-                            applyCookiesToManager(profile.url, profile.cookies)
+                            CookieVaultManager.applyToCookieManager(profile.url, profile.cookies)
                             urlInput = profile.url
                             activeWebUrl = profile.url
                         },
@@ -773,7 +765,7 @@ fun UniversalPlayerApp() {
                         onMediaIntercepted = { mediaUrl ->
                             val pageUrl = activeWebUrl ?: mediaUrl
                             val host = shortHostLabel(pageUrl)
-                            if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == mediaUrl }) {
+                            if (discoveredItems.none { it.second.url == mediaUrl }) {
                                 val detected = SniffedMedia(
                                     title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
                                     url = mediaUrl,
@@ -787,10 +779,13 @@ fun UniversalPlayerApp() {
                         },
                         onLongPressMediaDownloaded = { host, item, savedPath ->
                             offlineDownloads[item.url] = savedPath
-                            if (discoveredItems.none { pair -> pair.second.url == item.url }) {
+                            if (discoveredItems.none { it.second.url == item.url }) {
                                 discoveredItems.add(0, host to item)
                             }
                             statusText = "Downloaded: ${item.title}"
+                        },
+                        onStatusMessage = { msg ->
+                            statusText = msg
                         }
                     )
                 }
@@ -807,15 +802,14 @@ fun UniversalPlayerApp() {
             PersistentSiteWebViewer(
                 targetUrl = videoSiteUrl,
                 onMediaIntercepted = { mediaUrl ->
-                    val pageUrl = videoSiteUrl
-                    val host = shortHostLabel(pageUrl)
-                    if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == mediaUrl }) {
+                    val host = shortHostLabel(videoSiteUrl)
+                    if (discoveredItems.none { it.second.url == mediaUrl }) {
                         val detected = SniffedMedia(
                             title = mediaUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Stream" },
                             url = mediaUrl,
                             type = classifyMediaKind(mediaUrl),
                             sourceTag = "Video Page Stream",
-                            sourcePageUrl = pageUrl
+                            sourcePageUrl = videoSiteUrl
                         )
                         discoveredItems.add(0, host to detected)
                     }
@@ -829,13 +823,20 @@ fun UniversalPlayerApp() {
                         sourceTag = "Long Press Media",
                         sourcePageUrl = videoSiteUrl
                     )
-                    if (discoveredItems.none { existing: Pair<String, SniffedMedia> -> existing.second.url == item.url }) {
+                    if (discoveredItems.none { it.second.url == item.url }) {
                         discoveredItems.add(0, host to item)
                     }
                 },
                 onWebViewReady = { goBackFn, canBack ->
                     videoGoBackAction = goBackFn
                     videoCanGoBack = canBack
+                },
+                storedSources = storedSources.toList(),
+                onSaveSourceCookies = { url, cookies ->
+                    saveSourceWithCookies(url, cookies)
+                },
+                onStatusMessage = { msg ->
+                    statusText = msg
                 },
                 modifier = Modifier.fillMaxSize()
             )
@@ -922,9 +923,7 @@ private fun SignatureFloatingIslandBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .padding(
-                bottom = navBottomPadding + 10.dp
-            ),
+            .padding(bottom = navBottomPadding + 10.dp),
         contentAlignment = Alignment.Center
     ) {
         Surface(
@@ -949,12 +948,8 @@ private fun SignatureFloatingIslandBar(
                     Triple(2, Icons.Rounded.Settings, "Settings")
                 )
 
-                navItems.forEach { entry ->
-                    val index = entry.first
-                    val icon = entry.second
-                    val desc = entry.third
+                navItems.forEach { (index, icon, desc) ->
                     val active = selectedTab == index
-
                     Box(
                         modifier = Modifier
                             .size(44.dp)
@@ -1035,17 +1030,12 @@ private fun MovableMiniVideoWindow(
     }
 }
 
-private fun applyCookiesToManager(targetUrl: String, cookieHeader: String) {
-    if (cookieHeader.isBlank()) return
-    val cookieManager = CookieManager.getInstance()
-    cookieManager.setAcceptCookie(true)
-    cookieHeader.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { cookiePair ->
-        cookieManager.setCookie(targetUrl, cookiePair)
-    }
-    cookieManager.flush()
-}
-
-private fun sniffAllSources(targetUrl: String, cookies: String = "", referer: String = "", acceptLanguage: String = ""): List<SniffedMedia> {
+private fun sniffAllSources(
+    targetUrl: String,
+    cookies: String = "",
+    referer: String = "",
+    acceptLanguage: String = ""
+): List<SniffedMedia> {
     val combined = LinkedHashMap<String, SniffedMedia>()
 
     if (isDirectMediaResource(targetUrl)) {
@@ -1067,15 +1057,9 @@ private fun sniffAllSources(targetUrl: String, cookies: String = "", referer: St
         val conn = Jsoup.connect(targetUrl)
             .userAgent(DESKTOP_USER_AGENT)
             .timeout(12_000)
-        if (cookies.isNotBlank()) {
-            conn.header("Cookie", cookies)
-        }
-        if (referer.isNotBlank()) {
-            conn.header("Referer", referer)
-        }
-        if (acceptLanguage.isNotBlank()) {
-            conn.header("Accept-Language", acceptLanguage)
-        }
+        if (cookies.isNotBlank()) conn.header("Cookie", cookies)
+        if (referer.isNotBlank()) conn.header("Referer", referer)
+        if (acceptLanguage.isNotBlank()) conn.header("Accept-Language", acceptLanguage)
         val doc = conn.get()
 
         doc.select("video, audio, source, track").forEach { el ->
@@ -1113,7 +1097,12 @@ private fun sniffAllSources(targetUrl: String, cookies: String = "", referer: St
     return combined.values.toList()
 }
 
-private fun runSnifferSafe(targetUrl: String, referer: String, cookies: String, acceptLanguage: String): List<SniffedMedia> {
+private fun runSnifferSafe(
+    targetUrl: String,
+    referer: String,
+    cookies: String,
+    acceptLanguage: String
+): List<SniffedMedia> {
     return try {
         MediaSniffer().sniffUrl(targetUrl, referer, cookies, acceptLanguage).map { item ->
             SniffedMedia(
@@ -1138,29 +1127,11 @@ private fun mapJavaMediaType(javaType: JavaSniffedMedia.MediaType): MediaKind {
     }
 }
 
-private fun readStringProp(cls: Class<*>, instance: Any, vararg names: String): String? {
-    for (name in names) {
-        try {
-            val method = cls.getMethod(name)
-            val value = method.invoke(instance) as? String
-            if (!value.isNullOrBlank()) return value
-        } catch (_: Throwable) {
-        }
-        try {
-            val field = cls.getField(name)
-            val value = field.get(instance) as? String
-            if (!value.isNullOrBlank()) return value
-        } catch (_: Throwable) {
-        }
-    }
-    return null
-}
-
 @Composable
 private fun FeedsTabContent(
     statusText: String,
     isSniffing: Boolean,
-    groupedSections: List<Map.Entry<String, List<Pair<String, SniffedMedia>>>>,
+    groupedSections: List>>>,
     onRefresh: () -> Unit,
     onPlayMedia: (String, SniffedMedia) -> Unit,
     onDownloadMedia: (String, SniffedMedia) -> Unit,
@@ -1168,9 +1139,7 @@ private fun FeedsTabContent(
 ) {
     var stackedSiteFeed by remember { mutableStateOf<String?>(null) }
     val activeStackedEntry = remember(stackedSiteFeed, groupedSections) {
-        stackedSiteFeed?.let { target ->
-            groupedSections.firstOrNull { it.key == target }
-        }
+        stackedSiteFeed?.let { target -> groupedSections.firstOrNull { it.key == target } }
     }
 
     BackHandler(enabled = activeStackedEntry != null) {
@@ -1291,9 +1260,7 @@ private fun FeedsTabContent(
     var pullOffsetPx by remember { mutableFloatStateOf(0f) }
 
     LaunchedEffect(isSniffing) {
-        if (!isSniffing) {
-            pullOffsetPx = 0f
-        }
+        if (!isSniffing) pullOffsetPx = 0f
     }
 
     val pullRefreshConnection = remember(isSniffing, pullThresholdPx) {
@@ -1307,11 +1274,7 @@ private fun FeedsTabContent(
                 return Offset.Zero
             }
 
-            override fun onPostScroll(
-                consumed: Offset,
-                available: Offset,
-                source: NestedScrollSource
-            ): Offset {
+            override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && available.y > 0f && !isSniffing) {
                     pullOffsetPx = (pullOffsetPx + available.y * 0.55f).coerceAtMost(pullThresholdPx * 1.4f)
                     return Offset(0f, available.y)
@@ -1319,14 +1282,14 @@ private fun FeedsTabContent(
                 return Offset.Zero
             }
 
-            override suspend fun onPreFling(available: androidx.compose.ui.unit.Velocity): androidx.compose.ui.unit.Velocity {
+            override suspend fun onPreFling(available: Velocity): Velocity {
                 if (pullOffsetPx >= pullThresholdPx && !isSniffing) {
                     pullOffsetPx = pullThresholdPx * 0.65f
                     onRefresh()
                 } else {
                     pullOffsetPx = 0f
                 }
-                return androidx.compose.ui.unit.Velocity.Zero
+                return Velocity.Zero
             }
         }
     }
@@ -1365,9 +1328,7 @@ private fun FeedsTabContent(
             )
             if (isSniffing) {
                 CircularProgressIndicator(
-                    modifier = Modifier
-                        .padding(start = 8.dp)
-                        .size(20.dp),
+                    modifier = Modifier.padding(start = 8.dp).size(20.dp),
                     color = AmberGold,
                     strokeWidth = 2.dp
                 )
@@ -1378,27 +1339,19 @@ private fun FeedsTabContent(
 
         if (groupedSections.isEmpty()) {
             Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(vertical = 24.dp),
+                modifier = Modifier.fillMaxSize().padding(vertical = 24.dp),
                 verticalArrangement = Arrangement.Center,
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 Button(
-                    onClick = {
-                        onQuickTestUrl("https://www.nasa.gov")
-                    },
+                    onClick = { onQuickTestUrl("https://www.nasa.gov") },
                     shape = RoundedCornerShape(22.dp),
                     colors = ButtonDefaults.buttonColors(
                         containerColor = EspressoChip,
                         contentColor = AmberGold
                     )
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(modifier = Modifier.width(6.dp))
                     Text("Sample")
                 }
@@ -1409,7 +1362,7 @@ private fun FeedsTabContent(
                 contentPadding = PaddingValues(bottom = 180.dp),
                 verticalArrangement = Arrangement.spacedBy(24.dp)
             ) {
-                items(groupedSections, key = { item -> item.key }) { entry ->
+                items(groupedSections, key = { it.key }) { entry ->
                     val site = entry.key
                     val siteItems = entry.value
 
@@ -1446,10 +1399,7 @@ private fun FeedsTabContent(
                                     contentColor = AmberGold
                                 )
                             ) {
-                                Text(
-                                    text = "Site Feed",
-                                    style = MaterialTheme.typography.labelLarge
-                                )
+                                Text("Site Feed", style = MaterialTheme.typography.labelLarge)
                             }
                         }
 
@@ -1459,7 +1409,7 @@ private fun FeedsTabContent(
                             horizontalArrangement = Arrangement.spacedBy(14.dp),
                             contentPadding = PaddingValues(end = 6.dp)
                         ) {
-                            items(siteItems, key = { item -> item.second.url }) { pair ->
+                            items(siteItems, key = { it.second.url }) { pair ->
                                 val media = pair.second
                                 Column(
                                     modifier = Modifier
@@ -1469,9 +1419,7 @@ private fun FeedsTabContent(
                                     MediaThumbnailBox(
                                         mediaUrl = media.url,
                                         typeLabel = media.type.name,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .height(132.dp)
+                                        modifier = Modifier.fillMaxWidth().height(132.dp)
                                     )
                                     Spacer(modifier = Modifier.height(8.dp))
                                     Row(
@@ -1516,21 +1464,14 @@ private fun DownloadsTabContent(
     onDownloadMedia: (String, SniffedMedia) -> Unit
 ) {
     val savedMedia = remember(discoveredItems.size, offlineDownloads.size) {
-        discoveredItems
-            .filter { pair -> offlineDownloads.containsKey(pair.second.url) }
-            .distinctBy { pair -> pair.second.url }
+        discoveredItems.filter { offlineDownloads.containsKey(it.second.url) }.distinctBy { it.second.url }
     }
-
     val queuedMedia = remember(discoveredItems.size, offlineDownloads.size) {
-        discoveredItems
-            .filter { pair -> !offlineDownloads.containsKey(pair.second.url) }
-            .distinctBy { pair -> pair.second.url }
+        discoveredItems.filter { !offlineDownloads.containsKey(it.second.url) }.distinctBy { it.second.url }
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -1543,9 +1484,7 @@ private fun DownloadsTabContent(
                     color = WarmIvory
                 )
             }
-            items(savedMedia, key = { pair -> "saved_${pair.second.url}" }) { pair ->
-                val site = pair.first
-                val media = pair.second
+            items(savedMedia, key = { "saved_${it.second.url}" }) { (site, media) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1556,17 +1495,8 @@ private fun DownloadsTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play Offline",
-                        tint = AmberGold,
-                        modifier = Modifier.size(26.dp)
-                    )
-                    Icon(
-                        imageVector = Icons.Rounded.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = WarmMuted
-                    )
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Offline", tint = AmberGold, modifier = Modifier.size(26.dp))
+                    Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = null, tint = WarmMuted)
                 }
             }
         }
@@ -1580,9 +1510,7 @@ private fun DownloadsTabContent(
                     color = WarmIvory
                 )
             }
-            items(queuedMedia, key = { pair -> "avail_${pair.second.url}" }) { pair ->
-                val site = pair.first
-                val media = pair.second
+            items(queuedMedia, key = { "avail_${it.second.url}" }) { (site, media) ->
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -1593,24 +1521,12 @@ private fun DownloadsTabContent(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
-                        contentDescription = "Play Stream",
-                        tint = WarmIvory,
-                        modifier = Modifier.size(26.dp)
-                    )
+                    Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Stream", tint = WarmIvory, modifier = Modifier.size(26.dp))
                     IconButton(
                         onClick = { onDownloadMedia(site, media) },
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(EspressoChip)
+                        modifier = Modifier.size(38.dp).clip(CircleShape).background(EspressoChip)
                     ) {
-                        Icon(
-                            imageVector = Icons.Rounded.KeyboardArrowDown,
-                            contentDescription = "Save Offline",
-                            tint = AmberGold
-                        )
+                        Icon(Icons.Rounded.KeyboardArrowDown, contentDescription = "Save Offline", tint = AmberGold)
                     }
                 }
             }
@@ -1618,18 +1534,8 @@ private fun DownloadsTabContent(
 
         if (savedMedia.isEmpty() && queuedMedia.isEmpty()) {
             item {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(220.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Menu,
-                        contentDescription = null,
-                        tint = WarmMuted,
-                        modifier = Modifier.size(40.dp)
-                    )
+                Box(modifier = Modifier.fillMaxWidth().height(220.dp), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Rounded.Menu, contentDescription = null, tint = WarmMuted, modifier = Modifier.size(40.dp))
                 }
             }
         }
@@ -1650,7 +1556,8 @@ private fun SettingsAndVaultTabContent(
     onOpenSourceInWebView: (StoredSourceProfile) -> Unit,
     onDeleteSource: (StoredSourceProfile) -> Unit,
     onMediaIntercepted: (String) -> Unit,
-    onLongPressMediaDownloaded: (String, SniffedMedia, String) -> Unit = { _, _, _ -> }
+    onLongPressMediaDownloaded: (String, SniffedMedia, String) -> Unit = { _, _, _ -> },
+    onStatusMessage: (String) -> Unit = {}
 ) {
     val ctx = LocalContext.current
     var manualUrl by remember { mutableStateOf(activeWebUrl ?: currentUrlInput) }
@@ -1684,14 +1591,10 @@ private fun SettingsAndVaultTabContent(
                 controller?.hide(WindowInsetsCompat.Type.systemBars())
             }
         } else {
-            runCatching {
-                controller?.show(WindowInsetsCompat.Type.systemBars())
-            }
+            runCatching { controller?.show(WindowInsetsCompat.Type.systemBars()) }
         }
         onDispose {
-            runCatching {
-                controller?.show(WindowInsetsCompat.Type.systemBars())
-            }
+            runCatching { controller?.show(WindowInsetsCompat.Type.systemBars()) }
         }
     }
 
@@ -1713,7 +1616,7 @@ private fun SettingsAndVaultTabContent(
         ) {
             PersistentSiteWebViewer(
                 targetUrl = browserUrl,
-                onMediaIntercepted = {},
+                onMediaIntercepted = onMediaIntercepted,
                 onLongPressMediaDetected = { detectedUrl ->
                     coroutineScope.launch(Dispatchers.IO) {
                         val host = shortHostLabel(detectedUrl.ifBlank { browserUrl })
@@ -1736,6 +1639,9 @@ private fun SettingsAndVaultTabContent(
                     goBackAction = goBackFn
                     canWebViewGoBack = canBack
                 },
+                storedSources = storedSources,
+                onSaveSourceCookies = onSaveCurrentSource,
+                onStatusMessage = onStatusMessage,
                 modifier = Modifier.fillMaxSize()
             )
 
@@ -1761,9 +1667,7 @@ private fun SettingsAndVaultTabContent(
     }
 
     LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 16.dp),
+        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
         contentPadding = PaddingValues(top = 6.dp, bottom = 180.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
@@ -1884,7 +1788,7 @@ private fun SettingsAndVaultTabContent(
             }
         }
 
-        items(storedSources, key = { item -> item.url }) { profile ->
+        items(storedSources, key = { it.url }) { profile ->
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1915,15 +1819,8 @@ private fun SettingsAndVaultTabContent(
                             overflow = TextOverflow.Ellipsis
                         )
                     }
-                    IconButton(
-                        onClick = { onDeleteSource(profile) },
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Rounded.Delete,
-                            contentDescription = "Remove Stored Source",
-                            tint = WarmMuted
-                        )
+                    IconButton(onClick = { onDeleteSource(profile) }, modifier = Modifier.size(36.dp)) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Remove Stored Source", tint = WarmMuted)
                     }
                 }
 
@@ -1980,16 +1877,19 @@ private fun PersistentSiteWebViewer(
     onWebViewReady: ((() -> Unit)?, Boolean) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
     storedSources: List<StoredSourceProfile> = emptyList(),
-    onCookiesSaved: (String) -> Unit = {}
+    onCookiesSaved: (String) -> Unit = {},
+    onSaveSourceCookies: (String, String?) -> Unit = { _, _ -> },
+    onStatusMessage: (String) -> Unit = {}
 ) {
     val context = LocalContext.current
-    val currentLongPressCallback by androidx.compose.runtime.rememberUpdatedState(onLongPressMediaDetected)
-    val currentWebViewReady by androidx.compose.runtime.rememberUpdatedState(onWebViewReady)
+    val currentLongPressCallback by rememberUpdatedState(onLongPressMediaDetected)
+    val currentWebViewReady by rememberUpdatedState(onWebViewReady)
+    val currentSaveCookies by rememberUpdatedState(onSaveSourceCookies)
+    val currentStatusMessage by rememberUpdatedState(onStatusMessage)
     var canGoBackState by remember { mutableStateOf(false) }
     var lastLoadedUrl by remember { mutableStateOf("") }
     var cookieEditorVisible by remember { mutableStateOf(false) }
     var editorCookies by remember { mutableStateOf("") }
-    var cookieStatus by remember { mutableStateOf("") }
 
     val runtime = remember(context) {
         AppSessionHolder.getOrCreateGeckoRuntime(context)
@@ -2052,16 +1952,13 @@ private fun PersistentSiteWebViewer(
         currentWebViewReady({ session.goBack() }, canGoBackState)
     }
 
-    // Capture live cookies before teardown / back-navigation so we don't lose them.
     DisposableEffect(session, targetUrl, storedSources) {
         onDispose {
             runCatching {
-                val cookieManager = CookieManager.getInstance()
-                cookieManager.flush()
                 val normalized = normalizeUrl(targetUrl)
-                val liveCookies = cookieManager.getCookie(normalized).orEmpty()
+                val liveCookies = CookieVaultManager.snapshotFromCookieManager(normalized)
                 if (liveCookies.isNotBlank()) {
-                    saveSourceWithCookies(normalized, liveCookies)
+                    currentSaveCookies(normalized, liveCookies)
                     onCookiesSaved(liveCookies)
                 }
                 session.close()
@@ -2080,9 +1977,21 @@ private fun PersistentSiteWebViewer(
             modifier = Modifier.fillMaxSize()
         )
 
-        // Cookie status chip + Manage button at TopStart (avoid top-right Close X).
+        val vaultEntries = remember(storedSources) {
+            storedSources.map { src ->
+                VaultCookieEntry(
+                    hostKey = CookieVaultManager.hostKeyFor(src.url),
+                    sourceUrl = src.url,
+                    cookies = src.cookies,
+                    updatedAtMs = 0L
+                )
+            }
+        }
         val currentCookieProfile = findStoredSourceFor(storedSources, targetUrl)
-        val hasSavedCookies = currentCookieProfile?.cookies.isNotBlank() == true
+        val vaultEntry = CookieVaultManager.findEntry(vaultEntries, targetUrl)
+        val effectiveCookies = (currentCookieProfile?.cookies ?: vaultEntry?.cookies).orEmpty()
+        val hasSavedCookies = effectiveCookies.isNotBlank()
+
         Column(
             modifier = Modifier
                 .align(Alignment.TopStart)
@@ -2100,7 +2009,10 @@ private fun PersistentSiteWebViewer(
                     .clip(RoundedCornerShape(8.dp))
             )
             Button(
-                onClick = { cookieEditorVisible = true },
+                onClick = {
+                    editorCookies = effectiveCookies
+                    cookieEditorVisible = true
+                },
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
@@ -2113,7 +2025,6 @@ private fun PersistentSiteWebViewer(
             }
         }
 
-        // Cookie editor panel (bottom-right, below Reload button area).
         if (cookieEditorVisible) {
             Column(
                 modifier = Modifier
@@ -2153,15 +2064,10 @@ private fun PersistentSiteWebViewer(
                 ) {
                     Button(
                         onClick = {
-                            val cookieManager = CookieManager.getInstance()
-                            cookieManager.setAcceptCookie(true)
                             val normalized = normalizeUrl(targetUrl)
-                            editorCookies.split(";").map { it.trim() }.filter { it.isNotEmpty() }.forEach { pair ->
-                                cookieManager.setCookie(normalized, pair)
-                            }
-                            cookieManager.flush()
+                            CookieVaultManager.applyToCookieManager(normalized, editorCookies)
                             cookieEditorVisible = false
-                            statusText = "Cookies applied to session"
+                            currentStatusMessage("Cookies applied to session")
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
@@ -2175,10 +2081,11 @@ private fun PersistentSiteWebViewer(
                     }
                     Button(
                         onClick = {
-                            saveSourceWithCookies(targetUrl, editorCookies.ifBlank { null })
+                            val normalized = normalizeUrl(targetUrl)
+                            currentSaveCookies(normalized, editorCookies.ifBlank { null })
                             cookieEditorVisible = false
                             onCookiesSaved(editorCookies)
-                            statusText = "Cookies saved for ${shortHostLabel(targetUrl)}"
+                            currentStatusMessage("Cookies saved for ${shortHostLabel(normalized)}")
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
@@ -2195,7 +2102,7 @@ private fun PersistentSiteWebViewer(
                             editorCookies = ""
                             cookieEditorVisible = false
                             onCookiesSaved("")
-                            statusText = "Cookies cleared"
+                            currentStatusMessage("Cookies cleared")
                         },
                         modifier = Modifier.weight(1f),
                         shape = RoundedCornerShape(12.dp),
@@ -2231,11 +2138,7 @@ private fun PersistentSiteWebViewer(
                 .clip(CircleShape)
                 .background(EspressoChip)
         ) {
-            Icon(
-                imageVector = Icons.Rounded.Refresh,
-                contentDescription = "Reload",
-                tint = AmberGold
-            )
+            Icon(Icons.Rounded.Refresh, contentDescription = "Reload", tint = AmberGold)
         }
     }
 }
@@ -2261,9 +2164,7 @@ internal fun MediaThumbnailBox(
     }
 
     Box(
-        modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(EspressoCard),
+        modifier = modifier.clip(RoundedCornerShape(18.dp)).background(EspressoCard),
         contentAlignment = Alignment.Center
     ) {
         val bmp = thumbnail
@@ -2275,12 +2176,7 @@ internal fun MediaThumbnailBox(
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            Icon(
-                imageVector = Icons.Rounded.PlayArrow,
-                contentDescription = null,
-                tint = AmberGold,
-                modifier = Modifier.size(36.dp)
-            )
+            Icon(Icons.Rounded.PlayArrow, contentDescription = null, tint = AmberGold, modifier = Modifier.size(36.dp))
         }
 
         Box(
@@ -2313,11 +2209,7 @@ private fun classifyMediaKind(url: String): MediaKind {
 private fun normalizeUrl(raw: String): String {
     val trimmed = raw.trim()
     if (trimmed.isEmpty()) return ""
-    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) {
-        trimmed
-    } else {
-        "https://$trimmed"
-    }
+    return if (trimmed.startsWith("http://") || trimmed.startsWith("https://")) trimmed else "https://$trimmed"
 }
 
 private fun cleanAndValidateUrl(url: String): String {
@@ -2330,8 +2222,10 @@ private fun cleanAndValidateUrl(url: String): String {
     val lower = trimmed.lowercase()
     if (lower.startsWith("blob:") || lower.startsWith("data:")) return ""
     val path = lower.substringBefore('?').substringBefore('#')
-    val nonMedia = listOf(".js", ".css", ".json", ".html", ".htm", ".png", ".jpg", ".jpeg",
-        ".webp", ".svg", ".gif", ".woff", ".woff2", ".ttf", ".otf", ".xml")
+    val nonMedia = listOf(
+        ".js", ".css", ".json", ".html", ".htm", ".png", ".jpg", ".jpeg",
+        ".webp", ".svg", ".gif", ".woff", ".woff2", ".ttf", ".otf", ".xml"
+    )
     if (nonMedia.any { path.endsWith(it) }) return ""
     return trimmed
 }
@@ -2343,15 +2237,8 @@ internal fun shortHostLabel(urlOrHost: String): String {
     }.getOrDefault(urlOrHost)
 }
 
-/** Host-only key for cookie profile lookup. Falls back to the raw input if parsing fails. */
-private fun normalizedHostKey(url: String): String {
-    return runCatching {
-        val withScheme = if (url.startsWith("http")) url else "https://$url"
-        Uri.parse(withScheme).host?.removePrefix("www.") ?: url
-    }.getOrDefault(url)
-}
+private fun normalizedHostKey(url: String): String = CookieVaultManager.hostKeyFor(url)
 
-/** Resolve a StoredSourceProfile for a URL: exact match first, then host-keyed fallback. */
 private fun findStoredSourceFor(storedSources: List<StoredSourceProfile>, url: String): StoredSourceProfile? {
     val normalized = normalizeUrl(url)
     if (normalized.isBlank()) return null
@@ -2380,20 +2267,34 @@ private fun isDirectMediaResource(url: String): Boolean {
         clean.endsWith(".aac")
 }
 
-private fun downloadAnyContentToAppStorage(context: Context, site: String, media: SniffedMedia, storedSources: List<StoredSourceProfile> = emptyList()): String? {
+private fun downloadAnyContentToAppStorage(
+    context: Context,
+    site: String,
+    media: SniffedMedia,
+    storedSources: List<StoredSourceProfile> = emptyList()
+): String? {
     val resolvedUrl = normalizeUrl(media.url)
     if (resolvedUrl.isBlank()) return null
     val referer = media.sourcePageUrl.ifBlank { media.url }
     val storedCookies = findStoredSourceFor(storedSources, referer)?.cookies.orEmpty()
     return downloadToAppStorage(
-        context, site, media.copy(url = resolvedUrl),
+        context = context,
+        site = site,
+        media = media.copy(url = resolvedUrl),
         referer = referer,
         cookies = storedCookies,
         acceptLanguage = "en-US,en;q=0.9"
     )
 }
 
-private fun downloadToAppStorage(context: Context, site: String, media: SniffedMedia, referer: String = "", cookies: String = "", acceptLanguage: String = ""): String? {
+private fun downloadToAppStorage(
+    context: Context,
+    site: String,
+    media: SniffedMedia,
+    referer: String = "",
+    cookies: String = "",
+    acceptLanguage: String = ""
+): String? {
     return runCatching {
         val client = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
@@ -2402,18 +2303,11 @@ private fun downloadToAppStorage(context: Context, site: String, media: SniffedM
         val requestBuilder = Request.Builder()
             .url(media.url)
             .header("User-Agent", DESKTOP_USER_AGENT)
-        if (referer.isNotBlank()) {
-            requestBuilder.header("Referer", referer)
-        }
-        if (cookies.isNotBlank()) {
-            requestBuilder.header("Cookie", cookies)
-        }
-        if (acceptLanguage.isNotBlank()) {
-            requestBuilder.header("Accept-Language", acceptLanguage)
-        }
-        val request = requestBuilder.build()
+        if (referer.isNotBlank()) requestBuilder.header("Referer", referer)
+        if (cookies.isNotBlank()) requestBuilder.header("Cookie", cookies)
+        if (acceptLanguage.isNotBlank()) requestBuilder.header("Accept-Language", acceptLanguage)
 
-        client.newCall(request).execute().use { response ->
+        client.newCall(requestBuilder.build()).execute().use { response ->
             if (!response.isSuccessful) return null
             val body = response.body ?: return null
             val safeName = media.title.replace(Regex("[^A-Za-z0-9._-]"), "_").take(40)
@@ -2422,9 +2316,7 @@ private fun downloadToAppStorage(context: Context, site: String, media: SniffedM
             if (!outDir.exists()) outDir.mkdirs()
             val outFile = File(outDir, "${safeName}_${System.currentTimeMillis()}.$ext")
             body.byteStream().use { input ->
-                FileOutputStream(outFile).use { output ->
-                    input.copyTo(output)
-                }
+                FileOutputStream(outFile).use { output -> input.copyTo(output) }
             }
             outFile.absolutePath
         }
