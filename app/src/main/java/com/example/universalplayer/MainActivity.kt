@@ -214,7 +214,10 @@ internal object AppSessionHolder {
         return PlayerController(
             context = context.applicationContext,
             onStatusEvent = { msg -> statusText = msg }
-        ).also { sharedPlayerController = it }
+        ).also {
+            sharedPlayerController = it
+            sharedExoPlayer = it.player
+        }
     }
     private val currentReferer = AtomicReference<String?>(null)
     private val currentCookies = AtomicReference<String?>(null)
@@ -565,23 +568,9 @@ fun UniversalPlayerApp() {
 
     LaunchedEffect(activeMedia?.url, offlineDownloads[activeMedia?.url]) {
         val media = activeMedia
-        if (media != null) {
-            val localPath = offlineDownloads[media.url]
-            val targetUri = if (localPath != null && File(localPath).exists()) {
-                Uri.fromFile(File(localPath))
-            } else {
-                Uri.parse(media.url)
-            }
-            AppSessionHolder.bindMedia(
-                context = context,
-                uri = targetUri,
-                referer = media.sourcePageUrl,
-                cookies = findStoredSourceFor(storedSources.toList(), media.sourcePageUrl.ifBlank { media.url })?.cookies.orEmpty(),
-                acceptLanguage = "en-US,en;q=0.9"
-            )
-        } else {
+        if (media == null) {
             AppSessionHolder.capturePosition()
-            runCatching { AppSessionHolder.getOrCreateExoPlayer(context).pause() }
+            runCatching { AppSessionHolder.getOrCreatePlayerController(context).player.pause() }
         }
     }
 
@@ -721,13 +710,9 @@ fun UniversalPlayerApp() {
                         onPlayMedia = { site, media ->
                             activeSite = site
                             activeMedia = media
-                            if (media.sourceTag == "Video Page") {
-                                videoSiteUrl = media.sourcePageUrl.ifBlank { media.url }
-                                openVideoSiteFullscreen = true
-                                playerMode = PlayerMode.MINI
-                            } else {
-                                playerMode = PlayerMode.NORMAL
-                            }
+                            openVideoSiteFullscreen = false
+                            playerMode = PlayerMode.NORMAL
+                            forceActivityOrientation(context, landscape = false)
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
@@ -743,13 +728,9 @@ fun UniversalPlayerApp() {
                         onPlayMedia = { site, media ->
                             activeSite = site
                             activeMedia = media
-                            if (media.sourceTag == "Video Page") {
-                                videoSiteUrl = media.sourcePageUrl.ifBlank { media.url }
-                                openVideoSiteFullscreen = true
-                                playerMode = PlayerMode.MINI
-                            } else {
-                                playerMode = PlayerMode.NORMAL
-                            }
+                            openVideoSiteFullscreen = false
+                            playerMode = PlayerMode.NORMAL
+                            forceActivityOrientation(context, landscape = false)
                         },
                         onDownloadMedia = { site, media ->
                             downloadMediaOffline(site, media)
@@ -920,81 +901,185 @@ fun UniversalPlayerApp() {
                             userAgent = DESKTOP_USER_AGENT
                         )
                     }
-                    var zoomScale by remember { mutableFloatStateOf(if (isFs) 1.15f else 1f) }
+                    var zoomScale by remember { mutableFloatStateOf(1f) }
                     val hostSite = activeSite.ifBlank { shortHostLabel(currentMedia.url) }
 
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(ObsidianCanvas)
-                    ) {
-                        VideoPlayerHost(
-                            controller = controller,
-                            request = playbackRequest,
-                            showControls = true,
-                            zoomScale = zoomScale,
-                            onToggleZoom = {
-                                zoomScale = if (zoomScale > 1.02f) 1f else 1.15f
-                            },
-                            title = currentMedia.title.ifBlank { hostSite },
-                            subtitleBadge = if (offlineDownloads.containsKey(currentMedia.url)) "MEDIA3 EXOPLAYER • OFFLINE" else "MEDIA3 EXOPLAYER • CUSTOM",
-                            techBadge = currentMedia.type.name,
-                            isOffline = offlineDownloads.containsKey(currentMedia.url),
-                            isFullscreen = isFs,
-                            onMinimize = { playerMode = PlayerMode.MINI },
-                            onToggleFullscreen = {
-                                playerMode = if (isFs) PlayerMode.NORMAL else PlayerMode.FULLSCREEN
-                            },
-                            onDownload = {
-                                downloadMediaOffline(hostSite, currentMedia)
-                            },
-                            onGoToSource = {
-                                val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
-                                urlInput = targetSource
-                                activeWebUrl = targetSource
-                                playerMode = PlayerMode.MINI
-                                selectedTab = 2
-                                openWebInSettingsTrigger++
-                            },
-                            modifier = Modifier.fillMaxSize()
-                        )
+                    LaunchedEffect(isFs) {
+                        forceActivityOrientation(context, landscape = isFs)
+                    }
 
-                        if (!isFs && recommendations.isNotEmpty()) {
-                            LazyRow(
+                    DisposableEffect(Unit) {
+                        onDispose {
+                            forceActivityOrientation(context, landscape = false)
+                        }
+                    }
+
+                    if (isFs) {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(ObsidianCanvas)
+                        ) {
+                            VideoPlayerHost(
+                                controller = controller,
+                                request = playbackRequest,
+                                showControls = true,
+                                zoomScale = zoomScale,
+                                onToggleZoom = {
+                                    zoomScale = if (zoomScale > 1.02f) 1f else 1.15f
+                                },
+                                title = currentMedia.title.ifBlank { hostSite },
+                                subtitleBadge = if (offlineDownloads.containsKey(currentMedia.url)) "MEDIA3 EXOPLAYER • OFFLINE" else "MEDIA3 EXOPLAYER • CUSTOM",
+                                techBadge = currentMedia.type.name,
+                                isOffline = offlineDownloads.containsKey(currentMedia.url),
+                                isFullscreen = true,
+                                onMinimize = {
+                                    forceActivityOrientation(context, landscape = false)
+                                    playerMode = PlayerMode.MINI
+                                },
+                                onToggleFullscreen = {
+                                    forceActivityOrientation(context, landscape = false)
+                                    playerMode = PlayerMode.NORMAL
+                                },
+                                onDownload = {
+                                    downloadMediaOffline(hostSite, currentMedia)
+                                },
+                                onGoToSource = {
+                                    forceActivityOrientation(context, landscape = false)
+                                    val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
+                                    urlInput = targetSource
+                                    activeWebUrl = targetSource
+                                    playerMode = PlayerMode.MINI
+                                    selectedTab = 2
+                                    openWebInSettingsTrigger++
+                                },
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                    } else {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(ObsidianCanvas)
+                        ) {
+                            Box(
                                 modifier = Modifier
-                                    .align(Alignment.BottomCenter)
                                     .fillMaxWidth()
-                                    .padding(bottom = 86.dp),
-                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                    .aspectRatio(16f / 9f)
+                                    .background(Color.Black)
+                            ) {
+                                VideoPlayerHost(
+                                    controller = controller,
+                                    request = playbackRequest,
+                                    showControls = true,
+                                    zoomScale = zoomScale,
+                                    onToggleZoom = {
+                                        zoomScale = if (zoomScale > 1.02f) 1f else 1.15f
+                                    },
+                                    title = currentMedia.title.ifBlank { hostSite },
+                                    subtitleBadge = if (offlineDownloads.containsKey(currentMedia.url)) "MEDIA3 EXOPLAYER • OFFLINE" else "MEDIA3 EXOPLAYER • CUSTOM",
+                                    techBadge = currentMedia.type.name,
+                                    isOffline = offlineDownloads.containsKey(currentMedia.url),
+                                    isFullscreen = false,
+                                    onMinimize = { playerMode = PlayerMode.MINI },
+                                    onToggleFullscreen = {
+                                        forceActivityOrientation(context, landscape = true)
+                                        playerMode = PlayerMode.FULLSCREEN
+                                    },
+                                    onDownload = {
+                                        downloadMediaOffline(hostSite, currentMedia)
+                                    },
+                                    onGoToSource = {
+                                        val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
+                                        urlInput = targetSource
+                                        activeWebUrl = targetSource
+                                        playerMode = PlayerMode.MINI
+                                        selectedTab = 2
+                                        openWebInSettingsTrigger++
+                                    },
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
+                                Button(
+                                    onClick = { downloadMediaOffline(hostSite, currentMedia) },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EspressoChip,
+                                        contentColor = AmberGold
+                                    )
+                                ) {
+                                    Text(if (offlineDownloads.containsKey(currentMedia.url)) "Saved Offline" else "Download")
+                                }
+                                Button(
+                                    onClick = {
+                                        val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
+                                        urlInput = targetSource
+                                        activeWebUrl = targetSource
+                                        playerMode = PlayerMode.MINI
+                                        selectedTab = 2
+                                        openWebInSettingsTrigger++
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    colors = ButtonDefaults.buttonColors(
+                                        containerColor = EspressoChip,
+                                        contentColor = WarmIvory
+                                    )
+                                ) {
+                                    Text("Go to Source")
+                                }
+                            }
+
+                            LazyColumn(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .weight(1f)
+                                    .padding(horizontal = 14.dp),
+                                contentPadding = PaddingValues(bottom = 110.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                                 items(recommendations, key = { "rec_${it.second.url}" }) { (recSite, recMedia) ->
-                                    Surface(
-                                        shape = RoundedCornerShape(12.dp),
-                                        color = EspressoCard.copy(alpha = 0.92f),
+                                    Row(
                                         modifier = Modifier
-                                            .width(190.dp)
-                                            .border(1.dp, IslandBorder, RoundedCornerShape(12.dp))
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(16.dp))
+                                            .background(EspressoCard)
                                             .clickable {
                                                 activeSite = recSite
                                                 activeMedia = recMedia
                                             }
+                                            .padding(10.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(8.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                        ) {
-                                            Icon(
-                                                imageVector = Icons.Rounded.PlayArrow,
-                                                contentDescription = null,
-                                                tint = AmberGold,
-                                                modifier = Modifier.size(18.dp)
+                                        MediaThumbnailBox(
+                                            mediaUrl = recMedia.url,
+                                            typeLabel = recMedia.type.name,
+                                            modifier = Modifier
+                                                .width(128.dp)
+                                                .height(74.dp)
+                                        )
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = recMedia.title.ifBlank { recMedia.sourceTag },
+                                                color = WarmIvory,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                fontWeight = FontWeight.SemiBold,
+                                                maxLines = 2,
+                                                overflow = TextOverflow.Ellipsis
                                             )
                                             Text(
-                                                text = recMedia.title.ifBlank { recSite },
-                                                color = WarmIvory,
-                                                style = MaterialTheme.typography.labelMedium,
+                                                text = recSite,
+                                                color = WarmMuted,
+                                                style = MaterialTheme.typography.bodySmall,
                                                 maxLines = 1,
                                                 overflow = TextOverflow.Ellipsis
                                             )
@@ -2413,4 +2498,14 @@ private fun downloadToAppStorage(
             outFile.absolutePath
         }
     }.getOrNull()
+}
+private fun forceActivityOrientation(context: Context, landscape: Boolean) {
+    val activity = context as? ComponentActivity ?: return
+    runCatching {
+        activity.requestedOrientation = if (landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+        }
+    }
 }
