@@ -2499,7 +2499,7 @@ private fun downloadToAppStorage(
         }
     }.getOrNull()
 }
-private fun forceActivityOrientation(context: Context, landscape: Boolean) {
+private fun forceActivityOrientation(context: Context, isFullscreen: Boolean) {
     val activity = context as? ComponentActivity ?: return
     runCatching {
         activity.requestedOrientation = if (landscape) {
