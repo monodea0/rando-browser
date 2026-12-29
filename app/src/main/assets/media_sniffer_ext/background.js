@@ -1,37 +1,30 @@
-const MEDIA_PATTERNS = [
-  /\.m3u8($|\?)/i,
-  /\.mpd($|\?)/i,
-  /\.mp4($|\?)/i,
-  /\.webm($|\?)/i,
-  /\.m4v($|\?)/i,
-  /\.m4a($|\?)/i,
-  /\.mp3($|\?)/i,
-  /\.aac($|\?)/i,
-  /\.ogg($|\?)/i,
-  /master\.m3u8/i,
-  /index\.m3u8/i,
-  /playlist\.m3u8/i,
-  /\.ism\/Manifest/i
-];
+const MEDIA_EXT_RE = /\.(m3u8|mpd|mp4|webm|m4v|m4a|mp3|aac|ogg|flac|mov|mkv)(\?|#|$)/i;
+const MANIFEST_HINT_RE = /(master\.m3u8|index\.m3u8|playlist\.m3u8|\.ism\/manifest|manifest\.mpd)/i;
+const MEDIA_MIME_RE = /(video\/|audio\/|application\/vnd\.apple\.mpegurl|application\/x-mpegurl|application\/dash\+xml|application\/f4m)/i;
 
-const MEDIA_MIME_RE = /(video\/|audio\/|mpegurl|dash\+xml|f4m)/i;
-const requestHeadersById = new Map();
-const seenMediaKeys = new Set();
+const BLOCKED_EXT_RE = /\.(ts|m4s|m4i|key|vtt|srt|ass|png|jpe?g|webp|gif|avif|svg|ico|css|js|mjs|json|woff2?|ttf|eot|map)($|\?)/i;
+const AD_HOST_RE = /(doubleclick|googlesyndication|adservice|pagead|analytics|sentry|telemetry|scorecardresearch|taboola|outbrain)/i;
 
-function isBlockedOrSegmentUrl(url) {
-  if (!url) return true;
-  const lower = url.toLowerCase();
-  if (lower.startsWith('blob:') || lower.startsWith('data:')) return true;
-  if (/\.(ts|m4s|key|vtt|srt|png|jpg|jpeg|webp|gif|css|js|woff2?)($|\?)/i.test(url)) {
-    return true;
-  }
+const inflightRequests = new Map();
+const emittedByKey = new Map();
+const MAX_CACHE_SIZE = 2000;
+
+function isBlobOrData(url) {
+  const lower = (url || '').toLowerCase();
+  return lower.startsWith('blob:') || lower.startsWith('data:');
+}
+
+function isJunkUrl(url) {
+  if (!url || isBlobOrData(url)) return true;
+  if (AD_HOST_RE.test(url)) return true;
+  if (BLOCKED_EXT_RE.test(url)) return true;
   return false;
 }
 
-function isMediaUrl(url, mimeType = '') {
-  if (!url || isBlockedOrSegmentUrl(url)) return false;
+function isMediaCandidate(url, mimeType = '') {
+  if (isJunkUrl(url)) return false;
   if (MEDIA_MIME_RE.test(mimeType)) return true;
-  return MEDIA_PATTERNS.some((p) => p.test(url));
+  return MEDIA_EXT_RE.test(url) || MANIFEST_HINT_RE.test(url);
 }
 
 function headerValue(headers, name) {
@@ -41,22 +34,45 @@ function headerValue(headers, name) {
   return found && found.value ? String(found.value) : '';
 }
 
+function scoreUrl(url, mimeType = '') {
+  const lower = url.toLowerCase();
+  const mime = mimeType.toLowerCase();
+  let score = 10;
+  if (lower.includes('master.m3u8') || mime.includes('mpegurl')) score += 50;
+  else if (lower.includes('.m3u8') || lower.includes('.mpd') || mime.includes('dash+xml')) score += 40;
+  else if (/\.(mp4|webm|mkv|mov)(\?|#|$)/i.test(lower) || mime.startsWith('video/')) score += 35;
+  else if (/\.(m4a|mp3|aac|ogg|flac)(\?|#|$)/i.test(lower) || mime.startsWith('audio/')) score += 20;
+  if (/(1080|2160|4k|uhd|high|hd|chunklist)/i.test(lower)) score += 10;
+  if (/(preview|thumb|sprite|poster|trailer_thumb)/i.test(lower)) score -= 30;
+  return score;
+}
+
 function dedupeKey(url) {
   try {
-    const u = new URL(url);
-    return `${u.origin}${u.pathname}`;
+    const parsed = new URL(url);
+    return `${parsed.origin}${parsed.pathname}`.toLowerCase();
   } catch (_) {
-    return url.split('?')[0];
+    return url.split('?')[0].toLowerCase();
   }
 }
 
-async function resolveCookieHeader(url, headerCookie) {
-  if (headerCookie) return headerCookie;
+function pruneCache() {
+  if (emittedByKey.size <= MAX_CACHE_SIZE) return;
+  const keys = emittedByKey.keys();
+  for (let i = 0; i < 400; i++) {
+    const next = keys.next();
+    if (next.done) break;
+    emittedByKey.delete(next.value);
+  }
+}
+
+async function resolveCookies(url, headerCookie) {
+  if (headerCookie && headerCookie.trim()) return headerCookie.trim();
   if (!browser.cookies || !browser.cookies.getAll) return '';
   try {
-    const cookies = await browser.cookies.getAll({ url });
-    if (!Array.isArray(cookies) || cookies.length === 0) return '';
-    return cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+    const list = await browser.cookies.getAll({ url });
+    if (!Array.isArray(list) || list.length === 0) return '';
+    return list.map((c) => `${c.name}=${c.value}`).join('; ');
   } catch (_) {
     return '';
   }
@@ -68,15 +84,30 @@ function sendNative(payload) {
   } catch (_) {}
 }
 
+browser.webRequest.onBeforeRequest.addListener(
+  (details) => {
+    if (isJunkUrl(details.url)) return;
+    inflightRequests.set(details.requestId, {
+      url: details.url,
+      originUrl: details.originUrl || details.documentUrl || '',
+      tabId: details.tabId,
+      referer: '',
+      origin: '',
+      cookie: '',
+      userAgent: ''
+    });
+  },
+  { urls: ['<all_urls>'] }
+);
+
 browser.webRequest.onSendHeaders.addListener(
   (details) => {
-    if (isBlockedOrSegmentUrl(details.url)) return;
-    requestHeadersById.set(details.requestId, {
-      referer: headerValue(details.requestHeaders, 'Referer'),
-      origin: headerValue(details.requestHeaders, 'Origin'),
-      cookie: headerValue(details.requestHeaders, 'Cookie'),
-      userAgent: headerValue(details.requestHeaders, 'User-Agent')
-    });
+    const entry = inflightRequests.get(details.requestId);
+    if (!entry) return;
+    entry.referer = headerValue(details.requestHeaders, 'Referer') || entry.originUrl;
+    entry.origin = headerValue(details.requestHeaders, 'Origin');
+    entry.cookie = headerValue(details.requestHeaders, 'Cookie');
+    entry.userAgent = headerValue(details.requestHeaders, 'User-Agent');
   },
   { urls: ['<all_urls>'] },
   ['requestHeaders']
@@ -84,22 +115,42 @@ browser.webRequest.onSendHeaders.addListener(
 
 browser.webRequest.onHeadersReceived.addListener(
   async (details) => {
-    const url = details.url || '';
-    const reqMeta = requestHeadersById.get(details.requestId) || {};
-    requestHeadersById.delete(details.requestId);
+    const entry = inflightRequests.get(details.requestId) || {
+      url: details.url,
+      originUrl: details.originUrl || details.documentUrl || '',
+      tabId: details.tabId,
+      referer: '',
+      origin: '',
+      cookie: '',
+      userAgent: ''
+    };
+    inflightRequests.delete(details.requestId);
 
+    const url = details.url || entry.url || '';
     if (details.statusCode < 200 || details.statusCode >= 400) return;
 
     const mimeType = headerValue(details.responseHeaders, 'Content-Type');
-    if (mimeType.toLowerCase().includes('text/html')) return;
-    if (!isMediaUrl(url, mimeType)) return;
+    const lowerMime = mimeType.toLowerCase();
+    if (lowerMime.includes('text/html') || lowerMime.includes('application/json')) return;
+    if (!isMediaCandidate(url, mimeType)) return;
+
+    const score = scoreUrl(url, mimeType);
+    if (score < 5) return;
 
     const key = dedupeKey(url);
-    if (seenMediaKeys.has(key)) return;
-    seenMediaKeys.add(key);
+    const prevScore = emittedByKey.get(key);
+    if (prevScore !== undefined && prevScore >= score) return;
+    emittedByKey.set(key, score);
+    pruneCache();
 
-    const pageUrl = details.originUrl || details.documentUrl || reqMeta.referer || '';
-    const cookie = await resolveCookieHeader(url, reqMeta.cookie);
+    const pageUrl = entry.originUrl || details.documentUrl || entry.referer || url;
+    const cookie = await resolveCookies(url, entry.cookie);
+
+    const headers = {};
+    if (entry.referer) headers['Referer'] = entry.referer;
+    if (entry.origin) headers['Origin'] = entry.origin;
+    if (cookie) headers['Cookie'] = cookie;
+    if (entry.userAgent) headers['User-Agent'] = entry.userAgent;
 
     sendNative({
       kind: 'media_response',
@@ -107,10 +158,12 @@ browser.webRequest.onHeadersReceived.addListener(
       pageUrl,
       title: '',
       mimeType,
-      referer: reqMeta.referer || pageUrl,
-      origin: reqMeta.origin || '',
+      score,
+      referer: entry.referer || pageUrl,
+      origin: entry.origin || '',
       cookie,
-      userAgent: reqMeta.userAgent || ''
+      userAgent: entry.userAgent || '',
+      headers
     });
   },
   { urls: ['<all_urls>'] },
@@ -119,7 +172,7 @@ browser.webRequest.onHeadersReceived.addListener(
 
 browser.webRequest.onErrorOccurred.addListener(
   (details) => {
-    requestHeadersById.delete(details.requestId);
+    inflightRequests.delete(details.requestId);
   },
   { urls: ['<all_urls>'] }
 );
@@ -127,14 +180,17 @@ browser.webRequest.onErrorOccurred.addListener(
 browser.runtime.onMessage.addListener((message, sender) => {
   try {
     if (!message || !message.url) return;
+    const pageUrl = message.pageUrl || (sender && sender.tab ? sender.tab.url : '') || '';
     const payload = {
       url: message.url,
-      pageUrl: message.pageUrl || (sender.tab ? sender.tab.url : '') || '',
+      pageUrl,
       title: message.title || ''
     };
     if (message.kind === 'video_page') {
       payload.kind = 'video_page';
     }
+    if (message.mimeType) payload.mimeType = message.mimeType;
+    if (message.referer) payload.referer = message.referer;
     sendNative(payload);
   } catch (_) {}
 });
