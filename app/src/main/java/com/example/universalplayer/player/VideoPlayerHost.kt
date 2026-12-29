@@ -4,7 +4,6 @@ import android.app.Activity
 import android.content.Context
 import android.media.AudioManager
 import android.view.ViewGroup
-import android.view.WindowManager
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -197,7 +196,7 @@ fun VideoPlayerHost(
                     } else {
                         AspectRatioFrameLayout.RESIZE_MODE_FIT
                     }
-                    player = controller.player
+                    this.player = controller.player
                 }
             },
             update = { view ->
