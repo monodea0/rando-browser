@@ -2502,7 +2502,7 @@ private fun downloadToAppStorage(
 private fun forceActivityOrientation(context: Context, isFullscreen: Boolean) {
     val activity = context as? ComponentActivity ?: return
     runCatching {
-        activity.requestedOrientation = if (landscape) {
+        activity.requestedOrientation = if (isFullscreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         } else {
             ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
