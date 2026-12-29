@@ -112,6 +112,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import com.example.universalplayer.player.PlaybackRequest
+import com.example.universalplayer.player.PlayerController
+import com.example.universalplayer.player.VideoPlayerHost
 import com.example.universalplayer.sniffer.MediaSniffer
 import com.example.universalplayer.sniffer.SniffedMedia as JavaSniffedMedia
 import kotlinx.coroutines.Dispatchers
@@ -201,6 +204,18 @@ internal object AppSessionHolder {
 
     @Volatile
     private var sharedExoPlayer: ExoPlayer? = null
+    @Volatile
+    private var sharedPlayerController: PlayerController? = null
+
+    @androidx.annotation.OptIn(UnstableApi::class)
+    fun getOrCreatePlayerController(context: Context): PlayerController {
+        val existing = sharedPlayerController
+        if (existing != null) return existing
+        return PlayerController(
+            context = context.applicationContext,
+            onStatusEvent = { msg -> statusText = msg }
+        ).also { sharedPlayerController = it }
+    }
     private val currentReferer = AtomicReference<String?>(null)
     private val currentCookies = AtomicReference<String?>(null)
     private val currentAcceptLanguage = AtomicReference<String?>(null)
@@ -885,34 +900,110 @@ fun UniversalPlayerApp() {
                     val recommendations = remember(discoveredItems.size, currentMedia.url) {
                         discoveredItems.filter { it.second.url != currentMedia.url }
                     }
-                    UniversalVideoWatchScreen(
-                        media = currentMedia,
-                        site = activeSite,
-                        isDownloaded = offlineDownloads.containsKey(currentMedia.url),
-                        isFullscreen = isFs,
-                        recommendations = recommendations,
-                        offlineDownloads = offlineDownloads,
-                        onMinimize = { playerMode = PlayerMode.MINI },
-                        onToggleFullscreen = {
-                            playerMode = if (isFs) PlayerMode.NORMAL else PlayerMode.FULLSCREEN
-                        },
-                        onDownload = {
-                            downloadMediaOffline(activeSite.ifBlank { shortHostLabel(currentMedia.url) }, currentMedia)
-                        },
-                        onGoToSource = {
-                            forceActivityOrientation(context, false)
-                            val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
-                            urlInput = targetSource
-                            activeWebUrl = targetSource
-                            playerMode = PlayerMode.MINI
-                            selectedTab = 2
-                            openWebInSettingsTrigger++
-                        },
-                        onSelectRecommendation = { recSite, recMedia ->
-                            activeSite = recSite
-                            activeMedia = recMedia
+                    val controller = remember(context) {
+                        AppSessionHolder.getOrCreatePlayerController(context)
+                    }
+                    val localPath = offlineDownloads[currentMedia.url]
+                    val targetUri = if (localPath != null && File(localPath).exists()) {
+                        Uri.fromFile(File(localPath))
+                    } else {
+                        Uri.parse(currentMedia.url)
+                    }
+                    val sourcePage = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
+                    val storedCookies = findStoredSourceFor(storedSources.toList(), sourcePage)?.cookies.orEmpty()
+                    val playbackRequest = remember(targetUri, sourcePage, storedCookies) {
+                        PlaybackRequest(
+                            uri = targetUri,
+                            referer = sourcePage,
+                            cookies = storedCookies,
+                            acceptLanguage = "en-US,en;q=0.9",
+                            userAgent = DESKTOP_USER_AGENT
+                        )
+                    }
+                    var zoomScale by remember { mutableFloatStateOf(if (isFs) 1.15f else 1f) }
+                    val hostSite = activeSite.ifBlank { shortHostLabel(currentMedia.url) }
+
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(ObsidianCanvas)
+                    ) {
+                        VideoPlayerHost(
+                            controller = controller,
+                            request = playbackRequest,
+                            showControls = true,
+                            zoomScale = zoomScale,
+                            onToggleZoom = {
+                                zoomScale = if (zoomScale > 1.02f) 1f else 1.15f
+                            },
+                            title = currentMedia.title.ifBlank { hostSite },
+                            subtitleBadge = if (offlineDownloads.containsKey(currentMedia.url)) "MEDIA3 EXOPLAYER • OFFLINE" else "MEDIA3 EXOPLAYER • CUSTOM",
+                            techBadge = currentMedia.type.name,
+                            isOffline = offlineDownloads.containsKey(currentMedia.url),
+                            isFullscreen = isFs,
+                            onMinimize = { playerMode = PlayerMode.MINI },
+                            onToggleFullscreen = {
+                                playerMode = if (isFs) PlayerMode.NORMAL else PlayerMode.FULLSCREEN
+                            },
+                            onDownload = {
+                                downloadMediaOffline(hostSite, currentMedia)
+                            },
+                            onGoToSource = {
+                                val targetSource = currentMedia.sourcePageUrl.ifBlank { currentMedia.url }
+                                urlInput = targetSource
+                                activeWebUrl = targetSource
+                                playerMode = PlayerMode.MINI
+                                selectedTab = 2
+                                openWebInSettingsTrigger++
+                            },
+                            modifier = Modifier.fillMaxSize()
+                        )
+
+                        if (!isFs && recommendations.isNotEmpty()) {
+                            LazyRow(
+                                modifier = Modifier
+                                    .align(Alignment.BottomCenter)
+                                    .fillMaxWidth()
+                                    .padding(bottom = 86.dp),
+                                contentPadding = PaddingValues(horizontal = 14.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                items(recommendations, key = { "rec_${it.second.url}" }) { (recSite, recMedia) ->
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = EspressoCard.copy(alpha = 0.92f),
+                                        modifier = Modifier
+                                            .width(190.dp)
+                                            .border(1.dp, IslandBorder, RoundedCornerShape(12.dp))
+                                            .clickable {
+                                                activeSite = recSite
+                                                activeMedia = recMedia
+                                            }
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Rounded.PlayArrow,
+                                                contentDescription = null,
+                                                tint = AmberGold,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Text(
+                                                text = recMedia.title.ifBlank { recSite },
+                                                color = WarmIvory,
+                                                style = MaterialTheme.typography.labelMedium,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    )
+                    }
                 }
             }
         }
